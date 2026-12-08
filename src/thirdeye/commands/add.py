@@ -6,6 +6,7 @@ from pathlib import Path
 
 import click
 
+from thirdeye.platforms.antigravity.install import AntigravityPlatform
 from thirdeye.platforms.base import Platform
 from thirdeye.platforms.claude.install import ClaudePlatform
 from thirdeye.platforms.codex.install import CodexPlatform
@@ -17,6 +18,7 @@ PLATFORMS: dict[str, type[Platform]] = {
     "codex": CodexPlatform,
     "cursor": CursorPlatform,
     "copilot": CopilotPlatform,
+    "antigravity": AntigravityPlatform,
 }
 
 # Config files that may still reference console scripts for platforms this
@@ -27,6 +29,9 @@ ORPHAN_CONFIG_PATHS: tuple[Path, ...] = (Path.home() / ".gemini" / "settings.jso
 
 
 def _platform_options(fn):
+    fn = click.option(
+        "--antigravity", "platform_flag", flag_value="antigravity", help="Google Antigravity."
+    )(fn)
     fn = click.option(
         "--copilot", "platform_flag", flag_value="copilot", help="GitHub Copilot CLI."
     )(fn)
@@ -111,6 +116,12 @@ def add(platform_flag: str | None, list_platforms: bool, force: bool) -> None:
     platform = _resolve_platform(platform_flag, force=force)
     platform.install()
     click.echo(f"Installed tracing for {platform.display_name}")
+    if isinstance(platform, AntigravityPlatform) and platform.is_disabled_in_config():
+        click.echo(
+            "Note: the thirdeye plugin is currently disabled in Antigravity config. "
+            "Re-enable it in Antigravity Settings -> Plugins or with "
+            "`agy plugin enable thirdeye`."
+        )
 
 
 @click.command(help="Remove tracing hooks for an agentic platform.")

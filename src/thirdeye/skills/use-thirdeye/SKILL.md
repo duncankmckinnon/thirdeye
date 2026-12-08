@@ -5,7 +5,7 @@ description: Use when an agent needs to inspect, search, or evaluate past agent 
 
 ## Overview
 
-`thirdeye` (PyPI: `thrdi`) captures events from agentic tools (Claude Code, Codex, Cursor, GitHub Copilot)
+`thirdeye` (PyPI: `thrdi`) captures events from agentic tools (Claude Code, Codex, Cursor, GitHub Copilot, Antigravity)
 into a unified per-session event store on disk. Each session's data lives under
 `<thirdeye_home>/traces/<platform>/<sid>/` and contains a sequential log of all events the
 agent emitted during that session. Sessions are addressable by any unique prefix of their session ID,
@@ -23,6 +23,7 @@ thirdeye add --claude
 thirdeye add --codex
 thirdeye add --cursor
 thirdeye add --copilot
+thirdeye add --antigravity
 
 # Copilot archive + derived state (watch is foreground-only; not started by add)
 thirdeye copilot status --source-home "$COPILOT_HOME"
@@ -36,6 +37,7 @@ thirdeye remove --claude
 thirdeye remove --codex
 thirdeye remove --cursor
 thirdeye remove --copilot
+thirdeye remove --antigravity
 ```
 
 ## Searching and retrieving session data

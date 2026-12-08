@@ -1,0 +1,606 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from thirdeye.config import Config
+from thirdeye.paths import session_dir
+from thirdeye.platforms.antigravity.tracing import build_turn, termination_to_status
+from thirdeye.store import Store
+
+
+@pytest.mark.parametrize(
+    ("reason", "error", "expected"),
+    [
+        ("NO_TOOL_CALL", None, "completed"),
+        ("TERMINAL_STEP_TYPE", None, "completed"),
+        ("INJECTED_RESPONSE", None, "completed"),
+        ("USER_CANCELED", None, "interrupted"),
+        ("ERROR", "boom", "errored"),
+        ("MAX_INVOCATIONS", None, "errored"),
+        ("MAX_FORCED_INVOCATIONS", None, "errored"),
+        ("MAX_TOKEN_BUDGET_EXCEEDED", None, "errored"),
+        ("TERMINAL_CUSTOM_HOOK", None, "errored"),
+        ("", "unexpected error", "errored"),
+        ("", None, "completed"),
+    ],
+)
+def test_termination_to_status(reason: str, error: str | None, expected: str) -> None:
+    assert termination_to_status(reason, error) == expected
+
+
+def test_build_turn_joins_parallel_tools_errors_and_messages(tmp_path: Path) -> None:
+    cfg = Config.load()
+    store = Store(cfg)
+    sid = "conv-trace"
+    cwd = str(tmp_path)
+
+    turn_seq = store.append_event(
+        session_id=sid,
+        platform="antigravity",
+        cwd=cwd,
+        t="user_message",
+        data={"prompt": "Check tests"},
+    )
+    assert turn_seq is not None
+    store.append_event(
+        session_id=sid,
+        platform="antigravity",
+        cwd=cwd,
+        t="tool_result",
+        data={
+            "tool_name": "read_file",
+            "tool_use_id": "call_read_1",
+            "tool_input": {"Path": "/repo/app.py"},
+            "step_idx": 2,
+        },
+    )
+    store.append_event(
+        session_id=sid,
+        platform="antigravity",
+        cwd=cwd,
+        t="tool_result",
+        data={
+            "tool_name": "run_command",
+            "tool_use_id": "call_cmd_2",
+            "tool_input": {"CommandLine": "pytest"},
+            "step_idx": 3,
+            "error": "exit status 1",
+        },
+    )
+    stop_seq = store.append_event(
+        session_id=sid, platform="antigravity", cwd=cwd, t="assistant_message", data={}
+    )
+    assert stop_seq is not None
+
+    full = tmp_path / "transcript_full.jsonl"
+    steps = [
+        {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-07T22:24:42Z",
+            "content": "<USER_REQUEST>\nCheck tests\n</USER_REQUEST>",
+        },
+        {
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-07T22:24:43Z",
+            "model": "gemini-2.5-pro",
+            "input_tokens": 500,
+            "cache_read_tokens": 100,
+            "output_tokens": 80,
+            "thinking": "Let me read the file and run pytest.",
+            "tool_calls": [
+                {"name": "read_file", "args": {"Path": "/repo/app.py"}},
+                {"name": "run_command", "args": {"CommandLine": "pytest"}},
+            ],
+        },
+        {
+            "step_index": 2,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-07T22:24:44Z",
+            "content": "Created At: 2026-12-07T22:24:44Z\nCompleted At: 2026-12-07T22:24:45Z\nprint('ok')",
+        },
+        {
+            "step_index": 3,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "ERROR",
+            "created_at": "2026-12-07T22:24:44Z",
+            "content": "Created At: 2026-12-07T22:24:44Z\nCompleted At: 2026-12-07T22:24:46Z\nFAILED test_x",
+        },
+        {
+            "step_index": 4,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-07T22:24:47Z",
+            "model": "gemini-2.5-pro",
+            "input_tokens": 150,
+            "cache_read_tokens": 600,
+            "output_tokens": 30,
+            "content": "test_x failed.",
+        },
+    ]
+    full.write_text("\n".join(json.dumps(s) for s in steps) + "\n", encoding="utf-8")
+
+    sd = session_dir(cfg.root, "antigravity", sid)
+    turn = build_turn(
+        session_dir_=sd,
+        session_id=sid,
+        turn_seq=turn_seq,
+        stop_seq=stop_seq,
+        start_ts="2026-12-07T22:24:42.000Z",
+        end_ts="2026-12-07T22:24:48.000Z",
+        prompt="Check tests",
+        transcript_path=str(tmp_path / "transcript.jsonl"),
+        transcript_offset=0,
+        transcript_source="transcript_full.jsonl",
+    )
+
+    assert turn["input_message"] == "Check tests"
+    assert turn["output_message"] == "test_x failed."
+    assert len(turn["llm_calls"]) == 2
+
+    call0, call1 = turn["llm_calls"]
+    assert call0["provider"] == "google"
+    assert call0["model"] == "gemini-2.5-pro"
+    assert call0["usage"] == {
+        "input_tokens": 600,
+        "output_tokens": 80,
+        "cache_read_input_tokens": 100,
+    }
+    assert call0["output_messages"][0]["parts"][0] == {
+        "type": "reasoning",
+        "content": "Let me read the file and run pytest.",
+    }
+    assert [tc["tool_call_id"] for tc in call0["tool_calls"]] == ["call_read_1", "call_cmd_2"]
+    assert call0["tool_calls"][0]["attributes"]["gen_ai.tool.call.result"] == "print('ok')"
+    assert "error" not in call0["tool_calls"][0]
+    assert call0["tool_calls"][1]["error"] == "exit status 1"
+
+    assert call1["input_messages"][0]["role"] == "tool"
+    assert [p["id"] for p in call1["input_messages"][0]["parts"]] == ["call_read_1", "call_cmd_2"]
+    assert turn["usage"] == {
+        "input_tokens": 1350,
+        "output_tokens": 110,
+        "cache_read_input_tokens": 700,
+    }
+
+
+def test_build_turn_compact_fallback_without_post_tool_hooks(tmp_path: Path) -> None:
+    cfg = Config.load()
+    store = Store(cfg)
+    sid = "conv-compact"
+    cwd = str(tmp_path)
+    turn_seq = store.append_event(
+        session_id=sid, platform="antigravity", cwd=cwd, t="user_message", data={}
+    )
+    assert turn_seq is not None
+    stop_seq = store.append_event(
+        session_id=sid, platform="antigravity", cwd=cwd, t="assistant_message", data={}
+    )
+    assert stop_seq is not None
+
+    compact = tmp_path / "transcript.jsonl"
+    compact.write_text(
+        "\n".join(
+            json.dumps(s)
+            for s in [
+                {
+                    "step_index": 0,
+                    "type": "USER_INPUT",
+                    "created_at": "2026-12-07T22:24:42Z",
+                    "content": "run",
+                },
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-07T22:24:43Z",
+                    "model": "gemini-2.5-flash",
+                    "input_tokens": 100,
+                    "output_tokens": 20,
+                    "tool_calls": [
+                        {
+                            "name": "run_command",
+                            "args": {"CommandLine": '"ls"', "WaitMsBeforeAsync": "5000"},
+                        }
+                    ],
+                },
+                {
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "created_at": "2026-12-07T22:24:44Z",
+                    "content": "Created At: 2026-12-07T22:24:44Z\nCompleted At: 2026-12-07T22:24:45Z\nok",
+                },
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    sd = session_dir(cfg.root, "antigravity", sid)
+    turn = build_turn(
+        session_dir_=sd,
+        session_id=sid,
+        turn_seq=turn_seq,
+        stop_seq=stop_seq,
+        start_ts="2026-12-07T22:24:42.000Z",
+        end_ts="2026-12-07T22:24:46.000Z",
+        prompt="",
+        transcript_path=str(compact),
+    )
+    assert turn["input_message"] == "run"
+    tc = turn["llm_calls"][0]["tool_calls"][0]
+    assert tc["tool_call_id"] == "conv-compact:step:2"
+    assert tc["attributes"]["gen_ai.tool.call.arguments"] == {
+        "CommandLine": "ls",
+        "WaitMsBeforeAsync": 5000,
+    }
+
+
+def test_build_turn_exports_otel_spans_with_google_provider_and_cost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logfire = pytest.importorskip("logfire")
+    from logfire.testing import TestExporter
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+
+    from thirdeye import otel_export
+    from thirdeye.config import LogfireSettings
+
+    exporter = TestExporter()
+    otel_export._state["attempted"] = False
+    otel_export._state["instance"] = None
+    otel_export._state["id_generator"] = None
+    instance = logfire.configure(
+        send_to_logfire=False,
+        console=False,
+        additional_span_processors=[SimpleSpanProcessor(exporter)],
+        advanced=logfire.AdvancedOptions(id_generator=otel_export._id_generator()),
+    )
+    monkeypatch.setattr(otel_export, "_get_instance", lambda config, platform: instance)
+
+    cfg = Config(root=tmp_path / "te", logfire=LogfireSettings(enabled=True, token="fake"))
+    store = Store(cfg)
+    sid = "conv-otel"
+    cwd = str(tmp_path)
+    turn_seq = store.append_event(
+        session_id=sid, platform="antigravity", cwd=cwd, t="user_message", data={"prompt": "hi"}
+    )
+    assert turn_seq is not None
+    stop_seq = store.append_event(
+        session_id=sid, platform="antigravity", cwd=cwd, t="assistant_message", data={}
+    )
+    assert stop_seq is not None
+
+    full = tmp_path / "transcript_full.jsonl"
+    full.write_text(
+        "\n".join(
+            json.dumps(s)
+            for s in [
+                {
+                    "step_index": 0,
+                    "type": "USER_INPUT",
+                    "created_at": "2026-12-07T22:24:42Z",
+                    "content": "<USER_REQUEST>\nhi\n</USER_REQUEST>",
+                },
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-07T22:24:43Z",
+                    "model": "gemini-2.5-pro",
+                    "input_tokens": 500,
+                    "cache_read_tokens": 1500,
+                    "output_tokens": 100,
+                    "content": "hello!",
+                },
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    sd = session_dir(cfg.root, "antigravity", sid)
+    turn = build_turn(
+        session_dir_=sd,
+        session_id=sid,
+        turn_seq=turn_seq,
+        stop_seq=stop_seq,
+        start_ts="2026-12-07T22:24:42.000Z",
+        end_ts="2026-12-07T22:24:44.000Z",
+        prompt="hi",
+        transcript_path=str(tmp_path / "transcript.jsonl"),
+        transcript_offset=0,
+        transcript_source="transcript_full.jsonl",
+    )
+    try:
+        otel_export._export_turn_inner(
+            config=cfg,
+            session_dir_=sd,
+            session_id=sid,
+            platform="antigravity",
+            cwd=cwd,
+            turn=turn,
+        )
+    finally:
+        otel_export._state["attempted"] = False
+        otel_export._state["instance"] = None
+        otel_export._state["id_generator"] = None
+
+    chat_spans = [
+        s
+        for s in exporter.exported_spans
+        if s.attributes.get("gen_ai.operation.name") == "chat"
+        and s.attributes.get("logfire.span_type") != "pending_span"
+    ]
+    assert len(chat_spans) == 1
+    attrs = chat_spans[0].attributes
+    assert attrs["gen_ai.provider.name"] == "google"
+    assert attrs["gen_ai.response.model"] == "gemini-2.5-pro"
+    assert attrs["gen_ai.usage.input_tokens"] == 2000
+    assert attrs["gen_ai.usage.cache_read.input_tokens"] == 1500
+    assert attrs["gen_ai.usage.output_tokens"] == 100
+    assert attrs["operation.cost"] > 0
+
+
+def test_build_turn_clamps_chat_bounds_and_extends_final_response(tmp_path: Path) -> None:
+    cfg = Config.load()
+    store = Store(cfg)
+    sid = "conv-bounds"
+    cwd = str(tmp_path)
+    turn_seq = store.append_event(
+        session_id=sid, platform="antigravity", cwd=cwd, t="user_message", data={"prompt": "hi"}
+    )
+    assert turn_seq is not None
+    stop_seq = store.append_event(
+        session_id=sid, platform="antigravity", cwd=cwd, t="assistant_message", data={}
+    )
+    assert stop_seq is not None
+
+    full = tmp_path / "transcript_full.jsonl"
+    full.write_text(
+        "\n".join(
+            json.dumps(s)
+            for s in [
+                {
+                    "step_index": 0,
+                    "type": "USER_INPUT",
+                    "created_at": "2026-12-07T22:55:45Z",
+                    "content": "<USER_REQUEST>\nhi\n</USER_REQUEST>",
+                },
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-07T22:55:45Z",
+                    "model": "gemini-2.5-pro",
+                    "input_tokens": 100,
+                    "output_tokens": 50,
+                    "content": "hello!",
+                },
+                # Subsequent turn already appended before interrupted/delayed read:
+                {
+                    "step_index": 2,
+                    "type": "USER_INPUT",
+                    "created_at": "2026-12-07T22:56:10Z",
+                    "content": "<USER_REQUEST>\nnext turn\n</USER_REQUEST>",
+                },
+                {
+                    "step_index": 3,
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-07T22:56:11Z",
+                    "model": "gemini-2.5-pro",
+                    "input_tokens": 999,
+                    "output_tokens": 999,
+                    "content": "must not be swallowed",
+                },
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    sd = session_dir(cfg.root, "antigravity", sid)
+    turn = build_turn(
+        session_dir_=sd,
+        session_id=sid,
+        turn_seq=turn_seq,
+        stop_seq=stop_seq,
+        start_ts="2026-12-07T22:55:45.560Z",
+        end_ts="2026-12-07T22:55:56.661Z",
+        prompt="hi",
+        transcript_path=str(tmp_path / "transcript.jsonl"),
+        transcript_offset=0,
+        transcript_source="transcript_full.jsonl",
+    )
+
+    assert len(turn["llm_calls"]) == 1
+    assert turn["output_message"] == "hello!"
+    call = turn["llm_calls"][0]
+    assert call["start_ts"] == "2026-12-07T22:55:45.560Z"
+    assert call["end_ts"] == "2026-12-07T22:55:56.661Z"
+
+
+def test_build_turn_populates_mcp_metadata_and_precise_tool_end_ts() -> None:
+    from thirdeye.platforms.antigravity.tracing import extract_llm_calls
+
+    steps = [
+        {
+            "step_index": 0,
+            "type": "USER_INPUT",
+            "created_at": "2026-12-07T22:58:04Z",
+            "content": "query",
+        },
+        {
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-12-07T22:58:04Z",
+            "model": "gemini-2.5-pro",
+            "input_tokens": 100,
+            "output_tokens": 20,
+            "tool_calls": [
+                {
+                    "name": "call_mcp_tool",
+                    "args": {
+                        "ServerName": "logfire",
+                        "ToolName": "query_run",
+                        "Arguments": {"query": "SELECT 1"},
+                    },
+                }
+            ],
+        },
+        {
+            "step_index": 2,
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-07T22:58:05Z",
+            "content": (
+                'Created At: 2026-12-07T22:58:05Z\nCompleted At: 2026-12-07T22:58:05Z\n{"rows": []}'
+            ),
+        },
+    ]
+    tool_events = [
+        {
+            "t": "tool_result",
+            "ts": "2026-12-07T22:58:05.842Z",
+            "data": {
+                "tool_name": "call_mcp_tool",
+                "tool_use_id": "call_mcp_1",
+                "tool_input": {
+                    "ServerName": "logfire",
+                    "ToolName": "query_run",
+                    "Arguments": {"query": "SELECT 1"},
+                },
+                "step_idx": 2,
+            },
+        }
+    ]
+
+    calls, _ = extract_llm_calls(
+        steps,
+        session_id="conv-mcp",
+        tool_events=tool_events,
+        is_full=True,
+        fallback_start_ts="2026-12-07T22:58:04.100Z",
+        fallback_end_ts="2026-12-07T22:58:06.000Z",
+    )
+
+    tc = calls[0]["tool_calls"][0]
+    assert tc["start_ts"] == "2026-12-07T22:58:05.000Z"
+    assert tc["end_ts"] == "2026-12-07T22:58:05.842Z"
+    assert tc["attributes"]["thirdeye.tool.mcp_server"] == "logfire"
+    assert tc["attributes"]["thirdeye.tool.mcp_tool"] == "query_run"
+
+
+def test_extract_turn_details_detects_exit_codes_media_and_permissions() -> None:
+    from thirdeye.platforms.antigravity.tracing import extract_turn_details
+
+    steps = [
+        {
+            "step_index": 0,
+            "type": "USER_INPUT",
+            "created_at": "2026-12-07T22:58:00Z",
+            "content": "<USER_REQUEST>\nInspect screenshot and push\n</USER_REQUEST>",
+            "media": [{"mime_type": "image/png", "uri": "file:///tmp/screen.png"}],
+        },
+        {
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-12-07T22:58:01Z",
+            "model": "gemini-2.5-pro",
+            "input_tokens": 200,
+            "output_tokens": 50,
+            "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "false"}},
+                {
+                    "name": "run_command",
+                    "args": {"CommandLine": "git push", "BypassSandbox": True},
+                },
+                {"name": "edit_file", "args": {"Path": "/x.py"}},
+                {"name": "run_command", "args": {"CommandLine": "sleep 60"}},
+            ],
+        },
+        {
+            "step_index": 2,
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-07T22:58:02Z",
+            "content": (
+                "Created At: 2026-12-07T22:58:02Z\n"
+                "Completed At: 2026-12-07T22:58:03Z\n"
+                "Command exited with code 2.\nfailure output"
+            ),
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-07T22:58:04Z",
+            "content": (
+                "Created At: 2026-12-07T22:58:04Z\n"
+                "Completed At: 2026-12-07T22:58:05Z\n"
+                "Command exited with code 0.\npushed"
+            ),
+        },
+        {
+            "step_index": 4,
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-07T22:58:05Z",
+            "content": (
+                "Created At: 2026-12-07T22:58:05Z\n"
+                "Completed At: 2026-12-07T22:58:05Z\n"
+                "Encountered error in tool execution: target content not found"
+            ),
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "created_at": "2026-12-07T22:58:06Z",
+            "content": "Created At: 2026-12-07T22:58:06Z\nTool is running as a background task",
+        },
+    ]
+
+    calls, user_text, perms = extract_turn_details(
+        steps,
+        session_id="conv-cov",
+        tool_events=[],
+        is_full=True,
+        fallback_start_ts="2026-12-07T22:58:00.000Z",
+        fallback_end_ts="2026-12-07T22:58:07.000Z",
+    )
+
+    assert user_text == "Inspect screenshot and push"
+    input_parts = calls[0]["input_messages"][0]["parts"]
+    assert input_parts[1] == {
+        "type": "uri",
+        "modality": "image",
+        "mime_type": "image/png",
+        "uri": "file:///tmp/screen.png",
+    }
+
+    tc_fail, tc_bypass, tc_edit_err, tc_bg = calls[0]["tool_calls"]
+    assert tc_fail["error"] == "Command exited with code 2"
+    assert tc_fail["attributes"]["thirdeye.tool.exit_code"] == 2
+
+    assert "error" not in tc_bypass
+    assert tc_bypass["attributes"]["thirdeye.tool.exit_code"] == 0
+    assert tc_bypass["attributes"]["antigravity.bypass_sandbox"] is True
+
+    assert tc_edit_err["error"] == "Encountered error in tool execution: target content not found"
+    assert tc_bg["attributes"]["antigravity.tool.backgrounded"] is True
+
+    assert len(perms) == 1
+    assert perms[0]["tool_name"] == "run_command"
+    assert perms[0]["attributes"]["thirdeye.permission.decision"] == "approved"
+    assert perms[0]["attributes"]["antigravity.bypass_sandbox"] is True

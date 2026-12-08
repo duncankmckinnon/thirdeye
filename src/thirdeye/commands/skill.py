@@ -16,6 +16,14 @@ DEFAULT_TARGET = Path(".agents/skills")
 CLAUDE_TARGET = Path(".claude/skills")
 CODEX_TARGET = Path(".codex/skills")
 
+
+def antigravity_target() -> Path:
+    """Bundled skills directory inside the global Antigravity thirdeye plugin."""
+    from thirdeye.platforms.antigravity.constants import default_skills_dir
+
+    return default_skills_dir()
+
+
 #: Marker file dropped inside a copied skill directory when the platform cannot
 #: create a directory symlink (e.g. Windows without Developer Mode). Holds the
 #: absolute path of the bundled source the copy was made from.

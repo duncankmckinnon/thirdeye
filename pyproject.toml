@@ -25,7 +25,9 @@ dependencies = [
   "uvicorn>=0.27",
   "jinja2>=3.1",
   "python-multipart>=0.0.20",
-  "logfire[datasets]>=4.25",
+  # Logfire 6.1 removed `logfire._internal.client.LogfireClient` and the legacy
+  # `python -m logfire auth` CLI subcommands used by `thirdeye.logfire_auth`.
+  "logfire[datasets]>=4.25,<6",
   # Prices a span's token usage into `operation.cost`. Logfire's own
   # instrumentation computes cost client-side with this same library and the
   # backend surfaces that attribute; without it the UI falls back to pricing
@@ -72,6 +74,7 @@ thirdeye-codex-post-compact = "thirdeye.platforms.codex.hooks_json:post_compact"
 thirdeye-codex-session-end = "thirdeye.platforms.codex.hooks_json:session_end"
 thirdeye-cursor-hook = "thirdeye.platforms.cursor.hook:main"
 thirdeye-copilot-hook = "thirdeye.platforms.copilot.hooks:main"
+thirdeye-antigravity-hook = "thirdeye.platforms.antigravity.hooks:main"
 
 [build-system]
 requires = ["setuptools>=64", "setuptools-scm>=8", "wheel"]

@@ -1,6 +1,6 @@
 ---
 name: thirdeye-logfire
-description: Set up, verify, disable, or troubleshoot thirdeye's live Pydantic Logfire export and Logfire MCP access for Claude Code, Codex, or Cursor. Use for thirdeye Logfire tokens, missing spans, export status, MCP connection, and integration diagnostics; do not use for instrumenting unrelated applications directly with the Logfire SDK.
+description: Set up, verify, disable, or troubleshoot thirdeye's live Pydantic Logfire export and Logfire MCP access for Claude Code, Codex, Cursor, or Antigravity. Use for thirdeye Logfire tokens, missing spans, export status, MCP connection, and integration diagnostics; do not use for instrumenting unrelated applications directly with the Logfire SDK.
 ---
 
 # Set up thirdeye Logfire export
@@ -143,7 +143,7 @@ and whether remote delivery was actually observed.
 ## Logfire MCP access
 
 The export integration writes telemetry; the Logfire MCP server lets Claude
-Code or Codex query it. These are separate connections with separate
-authentication. When the user requests MCP setup, read
+Code, Codex, or Antigravity query it. These are separate connections with
+separate authentication. When the user requests MCP setup, read
 [references/mcp-server.md](references/mcp-server.md) and follow only the
 section for their client and Logfire region.

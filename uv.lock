@@ -1460,7 +1460,7 @@ requires-dist = [
     { name = "genai-prices", specifier = ">=0.2.5" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27" },
     { name = "jinja2", specifier = ">=3.1" },
-    { name = "logfire", extras = ["datasets"], specifier = ">=4.25" },
+    { name = "logfire", extras = ["datasets"], specifier = ">=4.25,<6" },
     { name = "msgpack", specifier = ">=1.0" },
     { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=3.7" },
     { name = "pyaml", specifier = ">=23.0" },
