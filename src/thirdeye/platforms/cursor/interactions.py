@@ -75,6 +75,7 @@ def canonical_interactions(
         "subagent_start": "lifecycle",
         "subagent_message": "lifecycle",
         "turn_stop": "lifecycle",
+        "pre_compact": "lifecycle",
     }
 
     interactions_by_seq: dict[int, tuple[CanonicalInteraction, dict[str, Any]]] = {}

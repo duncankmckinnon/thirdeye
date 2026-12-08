@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 PLATFORM_NAME = "cursor"
@@ -26,9 +27,26 @@ TRACED_EVENTS: tuple[str, ...] = (
     "afterTabFileEdit",
     "preToolUse",
     "postToolUse",
+    "postToolUseFailure",
     "subagentStart",
     "subagentStop",
+    "preCompact",
     "stop",
+)
+
+_CLOUD_OMITTED_EVENTS = frozenset(
+    {
+        "sessionStart",
+        "sessionEnd",
+        "beforeMCPExecution",
+        "afterMCPExecution",
+        "beforeTabFileRead",
+        "afterTabFileEdit",
+    }
+)
+
+CLOUD_TRACED_EVENTS: tuple[str, ...] = tuple(
+    event for event in TRACED_EVENTS if event not in _CLOUD_OMITTED_EVENTS
 )
 
 READ_TOOL_NAMES = frozenset(
@@ -37,6 +55,23 @@ READ_TOOL_NAMES = frozenset(
         "read",
         "view_file",
         "view",
+    }
+)
+
+SHELL_TOOL_NAMES = frozenset(
+    {
+        "shell",
+        "terminal",
+        "bash",
+        "run_command",
+        "run_shell",
+    }
+)
+
+MCP_TOOL_NAMES = frozenset(
+    {
+        "mcp",
+        "mcp_execution",
     }
 )
 
@@ -80,3 +115,14 @@ STRIP_KEYS = frozenset(
         "hookEventName",
     }
 )
+
+
+def _is_truthy_env(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes"}
+
+
+def is_cloud_hosting() -> bool:
+    """Return True when Cursor Cloud VM hosting is indicated by environment."""
+    if _is_truthy_env("THIRDEYE_CURSOR_CLOUD") or _is_truthy_env("CURSOR_CLOUD"):
+        return True
+    return os.environ.get("CURSOR_TRACE_HOSTING", "").strip().lower() == "cloud"

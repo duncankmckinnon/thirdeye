@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from thirdeye.platforms.cursor.constants import is_cloud_hosting
 from thirdeye.platforms.cursor.interactions import (
     canonical_interactions,
     interaction_messages,
@@ -21,6 +22,7 @@ from thirdeye.platforms.cursor.interactions import (
 from thirdeye.platforms.cursor.local_history import local_turn
 from thirdeye.platforms.cursor.subagents import (
     CursorSubagentWindow,
+    cursor_subagent_generation_id,
     events_for_subagent,
     modern_subagent_stop_seqs,
     read_cursor_transcript,
@@ -149,6 +151,69 @@ def usage_from_payload(data: dict[str, Any]) -> UsageDict:
     return usage
 
 
+def _parse_exit_code(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
+        try:
+            return int(stripped)
+        except ValueError:
+            return None
+    return None
+
+
+def format_error_value(value: Any) -> str:
+    """Extract a readable error string, ignoring empty containers, 0, and bools."""
+    if value is None or isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)) and value == 0:
+        return ""
+    if isinstance(value, str):
+        return value if value.strip() else ""
+    if isinstance(value, dict):
+        if not value:
+            return ""
+        msg = value.get("message")
+        if isinstance(msg, str) and msg.strip():
+            return msg
+        return json.dumps(value, default=str, ensure_ascii=False)
+    if isinstance(value, (list, tuple, set)):
+        if not value:
+            return ""
+        items = value if isinstance(value, list) else list(value)
+        return json.dumps(items, default=str, ensure_ascii=False)
+    text = str(value)
+    return text if text.strip() else ""
+
+
+def _extract_tool_error(end_data: dict[str, Any], exit_code: Any) -> str | None:
+    error_flag = end_data.get("is_error") is True
+    message = ""
+    for key in ("error", "error_message", "errorMessage"):
+        value = end_data.get(key)
+        if isinstance(value, bool):
+            if value:
+                error_flag = True
+            continue
+        text = format_error_value(value)
+        if text:
+            message = text
+            break
+    if message:
+        return message
+    parsed_exit = _parse_exit_code(exit_code)
+    if parsed_exit is not None and parsed_exit != 0:
+        return f"exit code {parsed_exit}"
+    if error_flag:
+        return "tool failed"
+    return None
+
+
 def _tool_span(
     *,
     session_id: str,
@@ -194,9 +259,12 @@ def _tool_span(
     if result is not None:
         attributes["gen_ai.tool.call.result"] = result
 
-    exit_code = end_data.get("exit_code", end_data.get("exitCode"))
-    if exit_code is not None:
-        attributes["cursor.tool.exit_code"] = exit_code
+    tool_error: str | None = None
+    if unmatched != "call":
+        exit_code = end_data.get("exit_code", end_data.get("exitCode"))
+        if exit_code is not None:
+            attributes["cursor.tool.exit_code"] = exit_code
+        tool_error = _extract_tool_error(end_data, exit_code)
     if unmatched:
         attributes["thirdeye.tool.unmatched"] = unmatched
 
@@ -204,13 +272,16 @@ def _tool_span(
         span_start, span_end = _start_ts(end), str(end.get("ts") or "")
     else:
         span_start, span_end = _span_window(str(start.get("ts") or ""), str(end.get("ts") or ""))
-    return {
+    tool_call: ToolCallSpanDict = {
         "tool_call_id": call_id,
         "name": name,
         "start_ts": span_start,
         "end_ts": span_end,
         "attributes": attributes,
     }
+    if tool_error is not None:
+        tool_call["error"] = tool_error
+    return tool_call
 
 
 def _span_window(call_ts: str, result_ts: str) -> tuple[str, str]:
@@ -462,6 +533,58 @@ def resolve_turn_seq(
     return int(prompt.get("seq") or 0)
 
 
+_NON_ACTIVITY_EVENTS = frozenset({"turn_stop", "session_start", "session_end"})
+
+
+def _subagent_generations(events: list[dict[str, Any]]) -> set[str]:
+    return {cursor_subagent_generation_id(cid) for cid in subagent_task_parent_ids(events) if cid}
+
+
+def _has_generation_activity(
+    events: list[dict[str, Any]], *, generation_id: str, through_seq: int
+) -> bool:
+    if generation_id in _subagent_generations(events):
+        return False
+    for event in events:
+        if int(event.get("seq") or 0) > through_seq:
+            break
+        if event.get("t") in _NON_ACTIVITY_EVENTS:
+            continue
+        if _event_generation_id(event) == generation_id:
+            return True
+    return False
+
+
+def _has_cloud_hosting(events: list[dict[str, Any]]) -> bool:
+    return is_cloud_hosting() or any(
+        _data(event).get("cursor_hosting") == "cloud" for event in events
+    )
+
+
+def _compact_count_for_turn(
+    events: list[dict[str, Any]],
+    *,
+    session_id: str,
+    generation_id: str,
+    turn_seq: int,
+    stop_seq: int,
+) -> int:
+    count = 0
+    for event in events:
+        if event.get("t") != "pre_compact":
+            continue
+        seq = int(event.get("seq") or 0)
+        if seq > stop_seq:
+            continue
+        gen = _event_generation_id(event)
+        if gen and not bogus_generation_id(gen, session_id):
+            if gen == generation_id:
+                count += 1
+        elif turn_seq <= seq <= stop_seq:
+            count += 1
+    return count
+
+
 def resolve_turn_generation(
     events: list[dict[str, Any]],
     *,
@@ -476,27 +599,40 @@ def resolve_turn_generation(
     Stop's id emits a chat-less degenerate span and leaves those tools
     dangling.
     """
-    if generation_id and not bogus_generation_id(generation_id, session_id):
-        if (
-            resolve_turn_seq(
-                events,
-                generation_id=generation_id,
-                session_id=session_id,
-                through_seq=stop_seq,
-            )
-            is not None
+    subagent_gens = _subagent_generations(events)
+    if (
+        generation_id
+        and not bogus_generation_id(generation_id, session_id)
+        and generation_id not in subagent_gens
+    ):
+        if resolve_turn_seq(
+            events,
+            generation_id=generation_id,
+            session_id=session_id,
+            through_seq=stop_seq,
+        ) is not None or _has_generation_activity(
+            events, generation_id=generation_id, through_seq=stop_seq
         ):
             return generation_id
+
+    candidate_activity_gen = ""
     for event in reversed(events):
         seq = int(event.get("seq") or 0)
-        if seq > stop_seq:
+        if seq >= stop_seq:
             continue
-        if event.get("t") != "user_message":
+        event_type = event.get("t")
+        if event_type == "turn_stop":
+            break
+        gen = _event_generation_id(event)
+        if not gen or bogus_generation_id(gen, session_id) or gen in subagent_gens:
             continue
-        prompt_gen = _event_generation_id(event)
-        if prompt_gen and not bogus_generation_id(prompt_gen, session_id):
-            return prompt_gen
-    return generation_id
+        if event_type == "user_message":
+            return gen
+        if not candidate_activity_gen and event_type not in _NON_ACTIVITY_EVENTS:
+            candidate_activity_gen = gen
+    if candidate_activity_gen:
+        return candidate_activity_gen
+    return "" if generation_id in subagent_gens else generation_id
 
 
 def _subagents_in_turn(
@@ -797,6 +933,12 @@ def build_turn(
     prompt = _text(prompt_data, "prompt", "input", "text")
     response = _text(response_data, "text", "response", "output")
     model = _text(stop_data, "model", "model_name") or _text(response_data, "model", "model_name")
+    if not model:
+        for event in reversed(events):
+            if event.get("t") == "assistant_thought":
+                model = _text(_data(event), "model", "model_name")
+                if model:
+                    break
     usage = usage_from_payload(stop_data)
     start_event = prompt_event or events[0]
     start_ts = str(start_event.get("ts") or "")
@@ -911,6 +1053,18 @@ def build_turn(
     )
     if not llm_calls and not subagents and not interaction_records:
         return None
+    attributes: dict[str, Any] = {"cursor.generation.id": generation_id}
+    compact_count = _compact_count_for_turn(
+        all_events,
+        session_id=session_id,
+        generation_id=generation_id,
+        turn_seq=turn_seq,
+        stop_seq=stop_seq,
+    )
+    if compact_count > 0:
+        attributes["thirdeye.compact.count"] = compact_count
+    if _has_cloud_hosting(all_events):
+        attributes["thirdeye.cursor.hosting"] = "cloud"
     turn: TurnSpanDict = {
         "turn_id": str(turn_seq),
         "turn_span_id": turn_span_id_str,
@@ -922,17 +1076,30 @@ def build_turn(
         "llm_calls": llm_calls,
         "permission_requests": [],
         "subagents": subagents,
-        "attributes": {"cursor.generation.id": generation_id},
+        "attributes": attributes,
     }
     if interaction_records:
         turn["interactions"] = interaction_records
     return turn
 
 
+def _earlier_ts(first: str, second: str) -> str:
+    if not first:
+        return second
+    if not second:
+        return first
+    parsed_first, parsed_second = _parse_ts(first), _parse_ts(second)
+    if parsed_first is not None and parsed_second is not None:
+        return first if parsed_first <= parsed_second else second
+    return min(first, second)
+
+
 def build_session_turn(
     *, session_dir_: Path, session_id: str, stop_seq: int
 ) -> TurnSpanDict | None:
     """Build one Cursor CLI invocation from its complete session window."""
+    from thirdeye.platforms.cursor.live_spans import committed_tool_call_ids
+
     events = list(SessionReader(session_dir_).iter_events(seq_range=(0, stop_seq + 1)))
     if not events:
         return None
@@ -960,17 +1127,33 @@ def build_session_turn(
         next_index = (
             signal_indexes[position + 1] if position + 1 < len(signal_indexes) else len(events)
         )
-        owned = events[index:next_index]
+        prefix: list[dict[str, Any]] = []
+        if not llm_calls:
+            prefix = [
+                event
+                for event in events[:index]
+                if _event_generation_id(event) in {"", generation_id}
+            ]
+            owned = prefix + events[index:next_index]
+        else:
+            owned = events[index:next_index]
         data = _data(signal)
         text = _text(data, "text", "response", "output")
         part_type = "reasoning" if signal.get("t") == "assistant_thought" else "text"
-        tools = tool_calls_for_generation(owned, session_id, generation_id)
+        all_tools = tool_calls_for_generation(owned, session_id, generation_id)
+        call_start_ts = _start_ts(signal)
+        if any(event.get("t") in {"tool_call", "tool_result"} for event in prefix) and all_tools:
+            for tool in all_tools:
+                if tool.get("start_ts"):
+                    call_start_ts = _earlier_ts(call_start_ts, tool["start_ts"])
+        committed = committed_tool_call_ids(session_dir_, generation_id)
+        tools = [tool for tool in all_tools if tool["tool_call_id"] not in committed]
         llm_calls.append(
             {
                 "call_id": generation_id,
                 "provider": _provider(_text(data, "model", "model_name")),
                 "model": _text(data, "model", "model_name"),
-                "start_ts": _start_ts(signal),
+                "start_ts": call_start_ts,
                 "end_ts": str(owned[-1].get("ts") or signal.get("ts") or ""),
                 "input_messages": [],
                 "output_messages": (
@@ -982,9 +1165,6 @@ def build_session_turn(
                 "tool_calls": tools,
             }
         )
-    if not llm_calls:
-        return None
-    recovered = local_turn(session_id)
     hook_prompt = next(
         (
             _text(_data(event), "prompt", "input", "text")
@@ -993,35 +1173,99 @@ def build_session_turn(
         ),
         "",
     )
-    prompt = hook_prompt or recovered.input_text
-    target_call = llm_calls[-1]
-    if prompt and not target_call["input_messages"]:
-        target_call["input_messages"] = [
-            {"role": "user", "parts": [{"type": "text", "content": prompt}]}
-        ]
-    has_text_output = any(
-        part.get("type") == "text"
-        for message in target_call["output_messages"]
-        for part in message.get("parts", [])
-        if isinstance(part, dict)
-    )
-    recovered_output_added = False
-    if recovered.output_text and not has_text_output:
-        output_messages = target_call["output_messages"]
-        if output_messages:
-            output_messages[-1].setdefault("parts", []).append(
-                {"type": "text", "content": recovered.output_text}
-            )
-        else:
-            output_messages.append(
+    compact_count = sum(1 for event in events if event.get("t") == "pre_compact")
+    stop_data = _data(stop_event)
+    if not llm_calls:
+        fallback_gen = next(
+            (
+                gen
+                for ev in events
+                if (gen := _event_generation_id(ev)) and not bogus_generation_id(gen, session_id)
+            ),
+            f"{session_id}:session",
+        )
+        all_tools = tool_calls_for_generation(events, session_id, fallback_gen)
+        committed: set[str] = set()
+        for gen in {fallback_gen, *(_event_generation_id(ev) for ev in events)}:
+            if gen and not bogus_generation_id(gen, session_id):
+                committed.update(committed_tool_call_ids(session_dir_, gen))
+        tools = [tool for tool in all_tools if tool["tool_call_id"] not in committed]
+        fallback_model = _text(stop_data, "model", "model_name")
+        fallback_usage = usage_from_payload(stop_data)
+        unkeyed_output = next(
+            (
+                (event, _text(_data(event), "text", "response", "output"))
+                for event in reversed(events)
+                if event.get("t") in {"assistant_message", "assistant_thought"}
+                and _text(_data(event), "text", "response", "output")
+            ),
+            None,
+        )
+        if not fallback_model and unkeyed_output is not None:
+            fallback_model = _text(_data(unkeyed_output[0]), "model", "model_name")
+        if tools or fallback_model or fallback_usage or hook_prompt or unkeyed_output:
+            output_messages: list[dict[str, Any]] = []
+            if unkeyed_output is not None:
+                ev, text = unkeyed_output
+                part_type = "reasoning" if ev.get("t") == "assistant_thought" else "text"
+                output_messages = [
+                    {"role": "assistant", "parts": [{"type": part_type, "content": text}]}
+                ]
+            llm_calls.append(
                 {
-                    "role": "assistant",
-                    "parts": [{"type": "text", "content": recovered.output_text}],
+                    "call_id": fallback_gen,
+                    "provider": _provider(fallback_model),
+                    "model": fallback_model,
+                    "start_ts": str(start_event.get("ts") or ""),
+                    "end_ts": str(stop_event.get("ts") or start_event.get("ts") or ""),
+                    "input_messages": [],
+                    "output_messages": output_messages,
+                    "usage": fallback_usage,
+                    "tool_calls": tools,
                 }
             )
-        recovered_output_added = True
-    if recovered.request_id:
-        target_call["attributes"] = {"cursor.request_id": recovered.request_id}
+    if not llm_calls and compact_count == 0:
+        return None
+    recovered = local_turn(session_id)
+    prompt = hook_prompt or recovered.input_text
+    recovered_output_added = False
+    if llm_calls:
+        target_call = llm_calls[-1]
+        if not target_call["model"]:
+            stop_model = _text(stop_data, "model", "model_name")
+            if stop_model:
+                target_call["model"] = stop_model
+                target_call["provider"] = target_call["provider"] or _provider(stop_model)
+        if not target_call["usage"]:
+            stop_usage = usage_from_payload(stop_data)
+            if stop_usage:
+                target_call["usage"] = stop_usage
+        if prompt and not target_call["input_messages"]:
+            target_call["input_messages"] = [
+                {"role": "user", "parts": [{"type": "text", "content": prompt}]}
+            ]
+        has_text_output = any(
+            part.get("type") == "text"
+            for message in target_call["output_messages"]
+            for part in message.get("parts", [])
+            if isinstance(part, dict)
+        )
+        if recovered.output_text and not has_text_output:
+            output_messages = target_call["output_messages"]
+            if output_messages:
+                output_messages[-1].setdefault("parts", []).append(
+                    {"type": "text", "content": recovered.output_text}
+                )
+            else:
+                output_messages.append(
+                    {
+                        "role": "assistant",
+                        "parts": [{"type": "text", "content": recovered.output_text}],
+                    }
+                )
+            recovered_output_added = True
+        if recovered.request_id:
+            target_call["attributes"] = {"cursor.request_id": recovered.request_id}
     hook_output = next(
         (
             _text(_data(event), "text", "response", "output")
@@ -1031,6 +1275,11 @@ def build_session_turn(
         ),
         "",
     )
+    attributes: dict[str, Any] = {"cursor.session_wide": True}
+    if compact_count > 0:
+        attributes["thirdeye.compact.count"] = compact_count
+    if _has_cloud_hosting(events):
+        attributes["thirdeye.cursor.hosting"] = "cloud"
     return {
         "turn_id": str(start_event.get("seq") or 0),
         "turn_span_id": str(turn_span_id(_PLATFORM, session_id, int(start_event.get("seq") or 0))),
@@ -1038,9 +1287,9 @@ def build_session_turn(
         "end_ts": str(stop_event.get("ts") or start_event.get("ts") or ""),
         "input_message": prompt,
         "output_message": recovered.output_text if recovered_output_added else hook_output,
-        "status": _status(_data(stop_event)),
+        "status": _status(stop_data),
         "llm_calls": llm_calls,
         "permission_requests": [],
         "subagents": [],
-        "attributes": {"cursor.session_wide": True},
+        "attributes": attributes,
     }

@@ -2829,3 +2829,250 @@ class TestExplicitCapturedEnv:
 
         attrs = json.loads(jobs[0].read_text())["captured_attributes"]
         assert attrs["wb.plan"] == "from-os-environ"
+
+
+class TestBoundedSyncWorkerDrain:
+    @pytest.mark.parametrize("truthy", ["1", "true", "yes", "TRUE", " Yes "])
+    def test_terminal_exports_use_spawn_and_wait_with_drain_when_sync_enabled(
+        self,
+        tmp_path: Path,
+        enabled_config: Config,
+        monkeypatch: pytest.MonkeyPatch,
+        truthy: str,
+    ):
+        monkeypatch.setenv("THIRDEYE_OTEL_SYNC", truthy)
+        monkeypatch.setenv("THIRDEYE_OTEL_SYNC_TIMEOUT_MS", "1500")
+        wait_calls: list[tuple[list[str], float]] = []
+        detached_calls: list[list[str]] = []
+
+        def fake_wait(argv, **kwargs):
+            wait_calls.append((argv, kwargs["timeout_s"]))
+            return True
+
+        monkeypatch.setattr(otel_export.proc, "spawn_and_wait", fake_wait)
+        monkeypatch.setattr(
+            otel_export.proc, "spawn_detached", lambda argv, **kw: detached_calls.append(argv)
+        )
+
+        sd = tmp_path / "traces" / "claude" / "s1"
+        otel_export.export_turn(enabled_config, sd, "s1", "claude", "/proj", _turn())
+        otel_export.export_subagent_turn(
+            enabled_config, sd, "s1", "claude", "/proj", _turn(turn_id="sub1"), parent_span_id="99"
+        )
+        assert (
+            otel_export.export_session_accounting(
+                enabled_config,
+                sd,
+                "s1",
+                "copilot",
+                "/proj",
+                {
+                    "accounting_id": "a1",
+                    "usage": {"input_tokens": 1},
+                    "attribution_status": "attributed",
+                },
+            )
+            is True
+        )
+        assert (
+            otel_export.export_turn_accounting(
+                enabled_config,
+                sd,
+                "s1",
+                "copilot",
+                "/proj",
+                "t1",
+                {
+                    "accounting_id": "a2",
+                    "usage": {"input_tokens": 2},
+                    "attribution_status": "attributed",
+                },
+            )
+            is True
+        )
+
+        assert detached_calls == []
+        assert len(wait_calls) == 4
+        for argv, timeout_s in wait_calls:
+            assert argv[:3] == [otel_export.sys.executable, "-m", "thirdeye.otel_worker"]
+            assert argv[4:] == ["--drain"]
+            assert timeout_s == pytest.approx(1.5)
+
+    def test_mid_turn_export_spans_stays_detached_even_in_sync_mode(
+        self, tmp_path: Path, enabled_config: Config, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("THIRDEYE_OTEL_SYNC", "1")
+        wait_calls = []
+        detached_calls = []
+        monkeypatch.setattr(
+            otel_export.proc, "spawn_and_wait", lambda *a, **kw: wait_calls.append(a) or True
+        )
+        monkeypatch.setattr(
+            otel_export.proc, "spawn_detached", lambda argv, **kw: detached_calls.append(argv)
+        )
+
+        assert (
+            otel_export.export_spans(
+                enabled_config,
+                tmp_path / "traces" / "claude" / "s1",
+                "s1",
+                "claude",
+                "/proj",
+                123,
+                [
+                    {
+                        "name": "chat",
+                        "span_id": 456,
+                        "parent_span_id": 789,
+                        "start_ts": "2026-01-01T00:00:00.000Z",
+                        "end_ts": "2026-01-01T00:00:01.000Z",
+                        "attributes": {},
+                    }
+                ],
+            )
+            is True
+        )
+
+        assert wait_calls == []
+        assert len(detached_calls) == 1
+        assert "--drain" not in detached_calls[0]
+
+    def test_default_sync_timeout_is_3000ms_and_invalid_values_fall_back(
+        self, tmp_path: Path, enabled_config: Config, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("THIRDEYE_OTEL_SYNC", "1")
+        seen_timeouts: list[float] = []
+        monkeypatch.setattr(
+            otel_export.proc,
+            "spawn_and_wait",
+            lambda argv, **kw: seen_timeouts.append(kw["timeout_s"]) or True,
+        )
+
+        sd = tmp_path / "traces" / "claude" / "s1"
+        otel_export.export_turn(enabled_config, sd, "s1", "claude", "/proj", _turn())
+        monkeypatch.setenv("THIRDEYE_OTEL_SYNC_TIMEOUT_MS", "not-a-number")
+        otel_export.export_turn(enabled_config, sd, "s1", "claude", "/proj", _turn())
+        monkeypatch.setenv("THIRDEYE_OTEL_SYNC_TIMEOUT_MS", "-5")
+        otel_export.export_turn(enabled_config, sd, "s1", "claude", "/proj", _turn())
+
+        assert seen_timeouts == [pytest.approx(3.0), pytest.approx(3.0), pytest.approx(3.0)]
+
+    def test_sync_errors_and_timeouts_fail_open_log_and_never_write_stdout(
+        self,
+        tmp_path: Path,
+        enabled_config: Config,
+        monkeypatch: pytest.MonkeyPatch,
+        capfd: pytest.CaptureFixture[str],
+    ):
+        from thirdeye.paths import usage_log_path
+
+        monkeypatch.setenv("THIRDEYE_OTEL_SYNC", "1")
+        sd = tmp_path / "traces" / "claude" / "s1"
+
+        monkeypatch.setattr(otel_export.proc, "spawn_and_wait", lambda *a, **kw: False)
+        otel_export.export_turn(enabled_config, sd, "s1", "claude", "/proj", _turn())
+
+        def _boom(*a, **kw):
+            raise OSError("spawn failed")
+
+        monkeypatch.setattr(otel_export.proc, "spawn_and_wait", _boom)
+        otel_export.export_turn(enabled_config, sd, "s1", "claude", "/proj", _turn())
+
+        monkeypatch.setattr(
+            otel_export, "_sync_mode_enabled", lambda: (_ for _ in ()).throw(RuntimeError("bad"))
+        )
+        otel_export.export_turn(enabled_config, sd, "s1", "claude", "/proj", _turn())
+
+        captured = capfd.readouterr()
+        assert captured.out == ""
+        entries = [
+            json.loads(line)
+            for line in usage_log_path(enabled_config.root).read_text(encoding="utf-8").splitlines()
+            if line
+        ]
+        assert len(entries) == 3
+        assert all(entry["phase"] == "logfire_turn_export_spawn" for entry in entries)
+
+    def test_sync_timeout_is_capped_at_300_seconds(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("THIRDEYE_OTEL_SYNC_TIMEOUT_MS", "999999999")
+        assert otel_export._sync_timeout_s() == pytest.approx(300.0)
+
+    def test_spawn_terminal_logs_clean_failure_message(
+        self, tmp_path: Path, enabled_config: Config, monkeypatch: pytest.MonkeyPatch
+    ):
+        from thirdeye.paths import usage_log_path
+
+        monkeypatch.setenv("THIRDEYE_OTEL_SYNC", "1")
+        monkeypatch.setattr(otel_export.proc, "spawn_and_wait", lambda *a, **kw: False)
+        job_path = otel_export._write_job(enabled_config.root, {"kind": "turn"})
+
+        otel_export._spawn_terminal(
+            job_path,
+            config=enabled_config,
+            phase="logfire_turn_export_spawn",
+            platform="claude",
+            session_id="s1",
+        )
+
+        entries = [
+            json.loads(line)
+            for line in usage_log_path(enabled_config.root).read_text(encoding="utf-8").splitlines()
+            if line
+        ]
+        assert len(entries) == 1
+        assert "sync worker drain did not finish cleanly within" in entries[0]["message"]
+
+
+class TestAtomicJobWrites:
+    def test_write_job_publishes_via_temp_replace_without_leftovers(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from thirdeye.paths import otel_jobs_dir
+
+        replaces: list[tuple[Path, Path]] = []
+        real_replace = otel_export.fsops.replace
+
+        def _spy_replace(src, dst):
+            replaces.append((Path(src), Path(dst)))
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(otel_export.fsops, "replace", _spy_replace)
+        job_path = otel_export._write_job(tmp_path, {"kind": "turn", "session_id": "s1"})
+
+        assert job_path.is_file()
+        assert len(replaces) == 1
+        assert replaces[0][0].name.startswith(f".{job_path.name}.")
+        assert replaces[0][0].name.endswith(".tmp")
+        assert replaces[0][1] == job_path
+        assert list(otel_jobs_dir(tmp_path).glob("*.tmp")) == []
+        assert b"\r" not in job_path.read_bytes()
+        assert json.loads(job_path.read_text(encoding="utf-8"))["session_id"] == "s1"
+
+    def test_write_accounting_job_uses_hardlink_and_falls_back_on_oserror(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from thirdeye.paths import otel_jobs_dir
+
+        payload = {"job_id": "acct-link-1", "kind": "session_accounting", "usage": {}}
+        first = otel_export._write_accounting_job(tmp_path, payload)
+        assert first.is_file()
+        assert list(otel_jobs_dir(tmp_path).glob("*.tmp")) == []
+
+        # Second write for same job_id hits FileExistsError on os.link and is a no-op.
+        second = otel_export._write_accounting_job(tmp_path, {**payload, "attempt": 99})
+        assert second == first
+        assert json.loads(first.read_text(encoding="utf-8"))["attempt"] == 0
+        assert list(otel_jobs_dir(tmp_path).glob("*.tmp")) == []
+
+        # Non-FileExistsError OSError falls back to _atomic_create.
+        monkeypatch.setattr(
+            otel_export.os,
+            "link",
+            lambda _src, _dst: (_ for _ in ()).throw(OSError("cross-device or unsupported")),
+        )
+        fallback = otel_export._write_accounting_job(
+            tmp_path, {"job_id": "acct-fallback-2", "kind": "session_accounting", "usage": {}}
+        )
+        assert fallback.is_file()
+        assert list(otel_jobs_dir(tmp_path).glob("*.tmp")) == []
+        assert json.loads(fallback.read_text(encoding="utf-8"))["job_id"] == "acct-fallback-2"

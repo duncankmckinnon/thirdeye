@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -628,3 +629,410 @@ class TestInteractionSpanWorkerRoundTrip:
         assert user_span["name"] == "interaction: user_message"
         assert user_span["parent"]["span_id"] == turn_span["context"]["span_id"]
         assert json.loads(user_span["attributes"]["thirdeye.interaction.payload"]) == payload
+
+
+class TestWorkerDrain:
+    def test_drain_processes_remaining_jobs_oldest_first_and_skips_claims_and_tmps(
+        self, home: Path, enabled: None, monkeypatch: pytest.MonkeyPatch
+    ):
+        import logfire
+
+        from thirdeye.paths import otel_jobs_dir
+
+        otel_export._state["id_generator"] = None
+        exporter = TestExporter()
+        instance = logfire.configure(
+            send_to_logfire=False,
+            console=False,
+            additional_span_processors=[SimpleSpanProcessor(exporter)],
+            advanced=logfire.AdvancedOptions(id_generator=otel_export._id_generator()),
+        )
+        monkeypatch.setattr(otel_export, "_get_instance", lambda config, platform: instance)
+
+        jobs_dir = otel_jobs_dir(home)
+        jobs_dir.mkdir(parents=True, exist_ok=True)
+
+        # Track span export order by wrapping _export_spans_batch.
+        seen_batches: list[str] = []
+        real_batch = otel_export._export_spans_batch
+
+        def _spy_batch(**kwargs):
+            seen_batches.append(kwargs["spans"][0]["tool_call_id"])
+            return real_batch(**kwargs)
+
+        monkeypatch.setattr(otel_export, "_export_spans_batch", _spy_batch)
+
+        def _make_spans_job(name: str, tool_id: str, span_id: int, mtime: float) -> Path:
+            path = jobs_dir / name
+            path.write_text(
+                json.dumps(
+                    {
+                        "kind": "spans",
+                        "session_dir": str(home / "traces" / "cursor" / "s1"),
+                        "session_id": "s1",
+                        "platform": "cursor",
+                        "cwd": "/proj",
+                        "trace_id": str(trace_id_for_session("cursor", "s1")),
+                        "spans": [
+                            {
+                                "name": "tool: shell",
+                                "tool_name": "shell",
+                                "tool_call_id": tool_id,
+                                "span_id": str(span_id),
+                                "parent_span_id": str(turn_span_id("cursor", "s1", 0)),
+                                "start_ts": "2026-01-01T00:00:01.000Z",
+                                "end_ts": "2026-01-01T00:00:02.000Z",
+                                "attributes": {"command": "ls"},
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            os.utime(path, (mtime, mtime))
+            return path
+
+        newer_job = _make_spans_job("01BBB.json", "tool-newer", 2002, 200.0)
+        older_job = _make_spans_job("01ZZZ.json", "tool-older", 2001, 100.0)
+
+        # Auxiliary claim/tmp files must be ignored.
+        claim_file = jobs_dir / "accounting-ignored.json.claim"
+        claim_file.write_text("99999999", encoding="utf-8")
+        tmp_file = jobs_dir / ".01AAA.json.123.tmp"
+        tmp_file.write_text("{", encoding="utf-8")
+
+        # An accounting job with a fresh claim must also be skipped, while a queued one drains.
+        claimed_acct = jobs_dir / "accounting-fresh.json"
+        claimed_acct.write_text(
+            json.dumps(
+                {
+                    "job_id": "acct-fresh",
+                    "kind": "session_accounting",
+                    "session_dir": str(home / "traces" / "cursor" / "s1"),
+                    "session_id": "s1",
+                    "platform": "cursor",
+                    "cwd": "/proj",
+                    "accounting_id": "acct-fresh",
+                    "destination": "session-accounting-span",
+                    "usage": {"input_tokens": 10},
+                    "attribution_status": "pending",
+                    "state": "queued",
+                    "attempt": 0,
+                }
+            ),
+            encoding="utf-8",
+        )
+        claimed_acct_lock = otel_worker._job_claim_path(claimed_acct)
+        claimed_acct_lock.write_text("99999999", encoding="utf-8")
+
+        queued_acct = jobs_dir / "accounting-queued.json"
+        queued_acct.write_text(
+            json.dumps(
+                {
+                    "job_id": "acct-queued",
+                    "kind": "session_accounting",
+                    "session_dir": str(home / "traces" / "cursor" / "s1"),
+                    "session_id": "s1",
+                    "platform": "cursor",
+                    "cwd": "/proj",
+                    "accounting_id": "acct-queued",
+                    "destination": "session-accounting-span",
+                    "usage": {"input_tokens": 20},
+                    "attribution_status": "pending",
+                    "state": "queued",
+                    "attempt": 0,
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.utime(queued_acct, (150.0, 150.0))
+        os.utime(claimed_acct, (300.0, 300.0))
+
+        primary_job = jobs_dir / "01CCC.json"
+        primary_job.write_text(
+            json.dumps(
+                {
+                    "kind": "turn",
+                    "session_dir": str(home / "traces" / "cursor" / "s1"),
+                    "session_id": "s1",
+                    "platform": "cursor",
+                    "cwd": "/proj",
+                    "turn": _turn(),
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        otel_worker.main([str(primary_job), "--drain"])
+
+        assert not primary_job.exists()
+        assert not older_job.exists()
+        assert not newer_job.exists()
+        assert not queued_acct.exists()
+        assert claimed_acct.exists()
+        assert claim_file.exists()
+        assert tmp_file.exists()
+        assert seen_batches == ["tool-older", "tool-newer"]
+
+    def test_drain_fails_open_when_a_job_is_corrupt_or_disappears(
+        self, home: Path, enabled: None, monkeypatch: pytest.MonkeyPatch
+    ):
+        import logfire
+
+        from thirdeye.paths import otel_jobs_dir
+
+        otel_export._state["id_generator"] = None
+        exporter = TestExporter()
+        instance = logfire.configure(
+            send_to_logfire=False,
+            console=False,
+            additional_span_processors=[SimpleSpanProcessor(exporter)],
+            advanced=logfire.AdvancedOptions(id_generator=otel_export._id_generator()),
+        )
+        monkeypatch.setattr(otel_export, "_get_instance", lambda config, platform: instance)
+
+        jobs_dir = otel_jobs_dir(home)
+        jobs_dir.mkdir(parents=True, exist_ok=True)
+        bad_job = jobs_dir / "01AAA.json"
+        bad_job.write_text("not-json", encoding="utf-8")
+        os.utime(bad_job, (100.0, 100.0))
+
+        vanished_job = jobs_dir / "01BBB.json"
+        vanished_job.write_text('{"kind": "turn"}', encoding="utf-8")
+        os.utime(vanished_job, (150.0, 150.0))
+
+        good_job = jobs_dir / "01CCC.json"
+        good_job.write_text(
+            json.dumps(
+                {
+                    "kind": "turn",
+                    "session_dir": str(home / "traces" / "claude" / "s1"),
+                    "session_id": "s1",
+                    "platform": "claude",
+                    "cwd": "/proj",
+                    "turn": _turn(),
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.utime(good_job, (200.0, 200.0))
+
+        original_process = otel_worker._process_job
+
+        def _vanishing_process(path: Path, *, ignore_missing: bool = False):
+            if path.name == "01BBB.json":
+                path.unlink(missing_ok=True)
+            return original_process(path, ignore_missing=ignore_missing)
+
+        monkeypatch.setattr(otel_worker, "_process_job", _vanishing_process)
+
+        otel_worker.main(["--drain"])
+
+        assert not bad_job.exists()
+        assert not vanished_job.exists()
+        assert not good_job.exists()
+        assert any(span["name"] == "invoke_agent" for span in exporter.exported_spans_as_dict())
+
+    def test_drain_isolates_platforms_and_leaves_foreign_jobs_for_own_worker(
+        self, home: Path, enabled: None, monkeypatch: pytest.MonkeyPatch
+    ):
+        import logfire
+
+        from thirdeye.paths import otel_jobs_dir
+
+        otel_export._state["id_generator"] = None
+        exporter = TestExporter()
+        instance = logfire.configure(
+            send_to_logfire=False,
+            console=False,
+            additional_span_processors=[SimpleSpanProcessor(exporter)],
+            advanced=logfire.AdvancedOptions(id_generator=otel_export._id_generator()),
+        )
+        monkeypatch.setattr(otel_export, "_get_instance", lambda config, platform: instance)
+
+        jobs_dir = otel_jobs_dir(home)
+        jobs_dir.mkdir(parents=True, exist_ok=True)
+        cursor_primary = jobs_dir / "01A.json"
+        cursor_queued = jobs_dir / "01B.json"
+        copilot_queued = jobs_dir / "01C.json"
+        for path, platform, turn_id in [
+            (cursor_primary, "cursor", "t1"),
+            (cursor_queued, "cursor", "t2"),
+            (copilot_queued, "copilot", "t3"),
+        ]:
+            path.write_text(
+                json.dumps(
+                    {
+                        "kind": "turn",
+                        "session_dir": str(home / "traces" / platform / "s1"),
+                        "session_id": "s1",
+                        "platform": platform,
+                        "cwd": "/proj",
+                        "turn": _turn(turn_id=turn_id),
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+        otel_worker.main([str(cursor_primary), "--drain"])
+
+        assert not cursor_primary.exists()
+        assert not cursor_queued.exists()
+        assert copilot_queued.exists()
+
+        otel_worker.main([str(copilot_queued), "--drain"])
+        assert not copilot_queued.exists()
+
+    def test_drain_waits_for_live_sibling_claim_and_ignores_dead_or_self_claims(
+        self, home: Path, enabled: None, monkeypatch: pytest.MonkeyPatch
+    ):
+        import threading
+        import time
+
+        from thirdeye.paths import otel_jobs_dir
+
+        jobs_dir = otel_jobs_dir(home)
+        jobs_dir.mkdir(parents=True, exist_ok=True)
+
+        # Dead PID and self PID claims must not delay return.
+        (jobs_dir / "dead.json.claim").write_text(
+            json.dumps({"pid": 99999999, "ts": time.time()}), encoding="utf-8"
+        )
+        (jobs_dir / "self.json.claim").write_text(
+            json.dumps({"pid": os.getpid(), "ts": time.time()}), encoding="utf-8"
+        )
+
+        sibling_pid = 888888
+        live_claim = jobs_dir / "sibling.json.claim"
+        live_claim.write_text(json.dumps({"pid": sibling_pid, "ts": time.time()}), encoding="utf-8")
+
+        alive = True
+        monkeypatch.setattr(
+            otel_worker.proc,
+            "pid_alive",
+            lambda pid: alive if pid == sibling_pid else False,
+        )
+
+        def _release_later() -> None:
+            nonlocal alive
+            time.sleep(0.12)
+            alive = False
+            live_claim.unlink(missing_ok=True)
+
+        t = threading.Thread(target=_release_later)
+        t.start()
+        try:
+            start = time.monotonic()
+            otel_worker._drain_jobs(home, wait_active_s=2.0)
+            elapsed = time.monotonic() - start
+        finally:
+            t.join(timeout=2)
+
+        assert elapsed >= 0.08
+        assert elapsed < 1.5
+        assert not live_claim.exists()
+
+
+class TestJobPermissionsAndEphemeralClaims:
+    def test_permission_error_on_read_preserves_job_file(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        job_path = _write_job(home)
+        monkeypatch.setattr(
+            otel_worker.fsops,
+            "read_text",
+            lambda *_a, **_kw: (_ for _ in ()).throw(PermissionError("locked")),
+        )
+
+        otel_worker._process_job(job_path)
+
+        assert job_path.exists()
+        entries = _error_log_entries(home)
+        assert any(e["error_class"] == "PermissionError" for e in entries)
+
+    def test_ephemeral_claim_held_through_export_and_released_on_error(
+        self, home: Path, enabled: None, monkeypatch: pytest.MonkeyPatch
+    ):
+        job_path = _write_job(home)
+        claim_path = otel_worker._job_claim_path(job_path)
+        claim_seen_during_export: list[bool] = []
+        job_exists_during_export: list[bool] = []
+
+        def _export(**_kwargs):
+            claim_seen_during_export.append(claim_path.exists())
+            job_exists_during_export.append(job_path.exists())
+            raise RuntimeError("flush failed")
+
+        monkeypatch.setattr(otel_export, "_export_turn_inner", _export)
+
+        otel_worker.main([str(job_path)])
+
+        assert claim_seen_during_export == [True]
+        assert job_exists_during_export == [False]
+        assert not claim_path.exists()
+
+    def test_lost_unlink_race_skips_export_and_releases_claim(
+        self, home: Path, enabled: None, monkeypatch: pytest.MonkeyPatch
+    ):
+        job_path = _write_job(home)
+        claim_path = otel_worker._job_claim_path(job_path)
+        exported: list[str] = []
+        monkeypatch.setattr(otel_export, "_export_turn_inner", lambda **kw: exported.append("x"))
+        monkeypatch.setattr(
+            otel_worker.fsops,
+            "unlink",
+            lambda path, *, missing_ok=False: (
+                (_ for _ in ()).throw(FileNotFoundError("gone"))
+                if path == job_path and not missing_ok
+                else Path(path).unlink(missing_ok=missing_ok)
+            ),
+        )
+
+        otel_worker._process_job(job_path)
+
+        assert exported == []
+        assert not claim_path.exists()
+
+    def test_acquire_ephemeral_claim_checks_pid_liveness_and_avoids_deleting_new_sibling(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        import time
+
+        job_path = _write_job(home)
+        claim_path = otel_worker._job_claim_path(job_path)
+
+        # Live PID claim is respected.
+        claim_path.write_text(json.dumps({"pid": 777777, "ts": time.time()}), encoding="utf-8")
+        monkeypatch.setattr(otel_worker.proc, "pid_alive", lambda pid: pid == 777777)
+        assert otel_worker._acquire_ephemeral_claim(job_path) is False
+        assert claim_path.exists()
+
+        # Dead PID claim is reclaimed even with fresh mtime.
+        monkeypatch.setattr(otel_worker.proc, "pid_alive", lambda _pid: False)
+        assert otel_worker._acquire_ephemeral_claim(job_path) is True
+        written = json.loads(claim_path.read_text(encoding="utf-8"))
+        assert written["pid"] == os.getpid()
+        otel_worker._release_job_claim(job_path)
+
+        # If a sibling replaces the stale claim mid-check, we do not unlink the sibling's claim.
+        claim_path.write_text(json.dumps({"pid": 666666, "ts": 1.0}), encoding="utf-8")
+        real_stat = Path.stat
+        calls = 0
+
+        def _replaced_mid_check(self: Path, *args, **kwargs):
+            nonlocal calls
+            res = real_stat(self, *args, **kwargs)
+            if self == claim_path:
+                calls += 1
+                if calls == 2:
+                    claim_path.write_text(
+                        json.dumps({"pid": os.getpid() + 1, "ts": time.time()}), encoding="utf-8"
+                    )
+                    os.utime(claim_path, (time.time() + 10, time.time() + 10))
+                    return real_stat(self, *args, **kwargs)
+            return res
+
+        monkeypatch.setattr(Path, "stat", _replaced_mid_check)
+        assert otel_worker._acquire_ephemeral_claim(job_path) is False
+        assert claim_path.exists()
+        assert json.loads(claim_path.read_text(encoding="utf-8"))["pid"] == os.getpid() + 1

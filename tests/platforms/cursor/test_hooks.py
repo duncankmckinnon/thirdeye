@@ -7,11 +7,13 @@ from pathlib import Path
 import pytest
 
 from thirdeye.config import Config, LogfireSettings
-from thirdeye.paths import usage_log_path
+from thirdeye.meta import read_meta
+from thirdeye.paths import meta_path, session_dir, usage_log_path
 from thirdeye.platforms.cursor import hook, tracing
 from thirdeye.platforms.cursor.subagents import cursor_subagent_generation_id
 from thirdeye.span_ids import tool_span_id, turn_span_id
 from thirdeye.store import Store
+from thirdeye.tags import TagStore
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -1413,3 +1415,369 @@ def test_generic_post_tool_dispatches_emit_live_interactions(tmp_path: Path, mon
     )
     assert len(calls) == 1
     assert calls[0][5] == _events()[-1]["seq"]
+
+
+class TestCloudHookParity:
+    @pytest.mark.parametrize(
+        ("raw_tool_name", "expected_name", "expected_family"),
+        [
+            ("Read", "read_file", "read_file"),
+            ("view_file", "read_file", "read_file"),
+            ("Shell", "shell", "shell"),
+            ("bash", "shell", "shell"),
+            ("mcp", "mcp", "mcp"),
+            ("Grep", "Grep", None),
+        ],
+    )
+    def test_post_tool_use_failure_normalizes_and_marks_error_and_emits_live(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capfd: pytest.CaptureFixture[str],
+        raw_tool_name: str,
+        expected_name: str,
+        expected_family: str | None,
+    ):
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        live_calls = _live_interaction_calls(monkeypatch)
+
+        _invoke(
+            monkeypatch,
+            _cursor_payload(
+                "postToolUseFailure",
+                tool_name=raw_tool_name,
+                tool_use_id="call-fail-1",
+                error_message="permission denied",
+            ),
+        )
+
+        assert capfd.readouterr().out == '{"continue": true}'
+        events = _events()
+        assert len(events) == 1
+        assert events[0]["t"] == "tool_result"
+        assert events[0]["data"]["tool_name"] == expected_name
+        assert events[0]["data"].get("cursor_tool_family") == expected_family
+        assert events[0]["data"]["is_error"] is True
+        assert events[0]["data"]["error"] == "permission denied"
+        assert len(live_calls) == 1
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("error", "boom"),
+            ("error_message", "timed out"),
+            ("errorMessage", "network error"),
+            ("message", "command failed"),
+            ("reason", "aborted"),
+        ],
+    )
+    def test_post_tool_use_failure_extracts_error_from_supported_fields(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, value: str
+    ):
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+
+        _invoke(
+            monkeypatch,
+            _cursor_payload(
+                "postToolUseFailure",
+                tool_name="Grep",
+                tool_use_id="call-fail",
+                **{field: value},
+            ),
+        )
+
+        data = _events()[0]["data"]
+        assert data["is_error"] is True
+        assert data["error"] == value
+
+    def test_pre_compact_emits_pre_compact_event(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+    ):
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+
+        _invoke(
+            monkeypatch,
+            _cursor_payload("preCompact", trigger="auto", context_tokens=95000),
+        )
+
+        assert capfd.readouterr().out == '{"continue": true}'
+        events = _events()
+        assert len(events) == 1
+        assert events[0]["t"] == "pre_compact"
+        assert events[0]["data"]["trigger"] == "auto"
+        assert events[0]["data"]["context_tokens"] == 95000
+
+    @pytest.mark.parametrize(
+        ("env_key", "env_val"),
+        [
+            ("THIRDEYE_CURSOR_CLOUD", "1"),
+            ("CURSOR_CLOUD", "true"),
+            ("CURSOR_TRACE_HOSTING", "cloud"),
+        ],
+    )
+    def test_cloud_detection_without_session_start_tags_first_event_and_marks_events(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        env_key: str,
+        env_val: str,
+    ):
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        monkeypatch.setenv("THIRDEYE_CAPTURE_ENV", "WB_PLAN")
+        monkeypatch.setenv("WB_PLAN", "cloud-run")
+        monkeypatch.setenv(env_key, env_val)
+
+        _invoke(
+            monkeypatch,
+            _cursor_payload("afterAgentThought", text="initial cloud thought"),
+        )
+        _invoke(
+            monkeypatch,
+            _cursor_payload("afterAgentResponse", text="done"),
+        )
+
+        events = _events()
+        assert [event["seq"] for event in events] == [0, 1]
+        assert all(event["data"]["cursor_hosting"] == "cloud" for event in events)
+
+        sd = session_dir(tmp_path, "cursor", "session-1")
+        tags = TagStore(sd)
+        assert tags.tags_for(0) == {"cloud", "plan-cloud-run"}
+        assert tags.tags_for(1) == set()
+        meta = read_meta(meta_path(sd))
+        assert meta is not None
+        assert meta.tag_count == 1
+        entries = [json.loads(line) for line in tags.path.read_text().splitlines() if line]
+        assert all(entry["source"] == "auto" for entry in entries)
+
+    def test_session_start_applies_env_and_cloud_tags_and_updates_meta_tag_count(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        monkeypatch.setenv("THIRDEYE_CAPTURE_ENV", "WB_STEP")
+        monkeypatch.setenv("WB_STEP", "step-1")
+        monkeypatch.setenv("THIRDEYE_CURSOR_CLOUD", "yes")
+
+        _invoke(monkeypatch, _cursor_payload("sessionStart"))
+        _invoke(monkeypatch, _cursor_payload("beforeSubmitPrompt", prompt="hi"))
+
+        sd = session_dir(tmp_path, "cursor", "session-1")
+        tags = TagStore(sd)
+        assert tags.unique_tags() == {"cloud", "step-step-1"}
+        meta = read_meta(meta_path(sd))
+        assert meta is not None
+        assert meta.tag_count == 1
+
+    def test_non_cloud_env_adds_no_cloud_tag_or_hosting_field(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        monkeypatch.setenv("THIRDEYE_CURSOR_CLOUD", "0")
+        monkeypatch.setenv("CURSOR_TRACE_HOSTING", "local")
+
+        _invoke(monkeypatch, _cursor_payload("beforeSubmitPrompt", prompt="hello"))
+
+        events = _events()
+        assert "cursor_hosting" not in events[0]["data"]
+        sd = session_dir(tmp_path, "cursor", "session-1")
+        assert TagStore(sd).unique_tags() == set()
+
+    @pytest.mark.parametrize(
+        ("event_name", "expected_json"),
+        [
+            ("beforeSubmitPrompt", '{"continue": true, "permission": "allow"}'),
+            ("preToolUse", '{"permission": "allow"}'),
+            ("beforeShellExecution", '{"permission": "allow"}'),
+            ("beforeMCPExecution", '{"permission": "allow"}'),
+            ("beforeReadFile", '{"permission": "allow"}'),
+            ("beforeTabFileRead", '{"permission": "allow"}'),
+            ("postToolUse", '{"continue": true}'),
+            ("stop", '{"continue": true}'),
+        ],
+    )
+    def test_permissive_responses_match_cursor_hook_schemas(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capfd: pytest.CaptureFixture[str],
+        event_name: str,
+        expected_json: str,
+    ):
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        _invoke(monkeypatch, {"hook_event_name": event_name})
+        assert capfd.readouterr().out == expected_json
+
+    def test_stop_without_generation_id_exports_prior_turn(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        exported = []
+        monkeypatch.setattr("thirdeye.otel_export.export_turn", lambda *args: exported.append(args))
+
+        _invoke(
+            monkeypatch,
+            _cursor_payload("beforeSubmitPrompt", "gen-1", prompt="hello"),
+        )
+        _invoke(
+            monkeypatch,
+            _cursor_payload("afterAgentResponse", "gen-1", text="hi", model="gpt-5"),
+        )
+        _invoke(
+            monkeypatch,
+            {
+                "conversation_id": "session-1",
+                "cwd": "/repo",
+                "hook_event_name": "stop",
+                "model": "gpt-5",
+                "input_tokens": 5,
+                "output_tokens": 2,
+            },
+        )
+
+        assert len(exported) == 1
+        turn = exported[0][-1]
+        assert turn["input_message"] == "hello"
+        assert turn["output_message"] == "hi"
+        assert turn["llm_calls"][0]["call_id"] == "gen-1"
+        assert turn["llm_calls"][0]["usage"]["input_tokens"] == 5
+
+    def test_cloud_stop_falls_back_to_session_turn_only_when_no_prior_stop(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        monkeypatch.setenv("THIRDEYE_CURSOR_CLOUD", "1")
+        exported = []
+        monkeypatch.setattr("thirdeye.otel_export.export_turn", lambda *args: exported.append(args))
+
+        _invoke(
+            monkeypatch,
+            {
+                "conversation_id": "session-1",
+                "cwd": "/repo",
+                "hook_event_name": "beforeShellExecution",
+                "command": "ls",
+            },
+        )
+        _invoke(
+            monkeypatch,
+            {
+                "conversation_id": "session-1",
+                "cwd": "/repo",
+                "hook_event_name": "afterShellExecution",
+                "output": "ok",
+            },
+        )
+        _invoke(
+            monkeypatch,
+            {
+                "conversation_id": "session-1",
+                "cwd": "/repo",
+                "hook_event_name": "stop",
+                "model": "gpt-5",
+            },
+        )
+
+        assert len(exported) == 1
+        assert exported[0][-1]["attributes"]["cursor.session_wide"] is True
+
+        # A subsequent empty stop after an earlier turn_stop must not re-export session-wide.
+        _invoke(
+            monkeypatch,
+            {
+                "conversation_id": "session-1",
+                "cwd": "/repo",
+                "hook_event_name": "stop",
+            },
+        )
+        assert len(exported) == 1
+
+    @pytest.mark.parametrize("tool_name", ["mcp", "mcp_execution", "MCP"])
+    def test_cloud_mcp_tools_flow_through_pre_and_post_tool_use(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool_name: str
+    ):
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        monkeypatch.setenv("THIRDEYE_CURSOR_CLOUD", "1")
+        live_calls = _live_interaction_calls(monkeypatch)
+
+        _invoke(
+            monkeypatch,
+            _cursor_payload(
+                "preToolUse",
+                tool_name=tool_name,
+                tool_use_id="mcp-call-1",
+                tool_input={"query": "docs"},
+            ),
+        )
+        _invoke(
+            monkeypatch,
+            _cursor_payload(
+                "postToolUse",
+                tool_name=tool_name,
+                tool_use_id="mcp-call-1",
+                result="ok",
+            ),
+        )
+
+        events = _events()
+        assert [event["t"] for event in events] == ["tool_call", "tool_result"]
+        assert all(event["data"]["cursor_tool_family"] == "mcp" for event in events)
+        assert all(event["data"]["tool_name"] == tool_name for event in events)
+        assert len(live_calls) == 1
+
+    def test_post_tool_use_failure_preserves_structured_error_and_ignores_empties(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+
+        structured = {"code": "EACCES", "message": "permission denied"}
+        _invoke(
+            monkeypatch,
+            _cursor_payload(
+                "postToolUseFailure",
+                tool_name="Grep",
+                tool_use_id="call-1",
+                error=structured,
+            ),
+        )
+        _invoke(
+            monkeypatch,
+            _cursor_payload(
+                "postToolUseFailure",
+                tool_name="Grep",
+                tool_use_id="call-2",
+                error={},
+                error_message="fallback msg",
+            ),
+        )
+        for idx, empty_val in enumerate([[], 0, False], start=3):
+            _invoke(
+                monkeypatch,
+                _cursor_payload(
+                    "postToolUseFailure",
+                    tool_name="Grep",
+                    tool_use_id=f"call-{idx}",
+                    error=empty_val,
+                ),
+            )
+
+        events = _events()
+        assert events[0]["data"]["error"] == structured
+        assert events[1]["data"]["error"] == "fallback msg"
+        assert events[2]["data"]["error"] == []
+        assert events[3]["data"]["error"] == 0
+        assert events[4]["data"]["error"] is False
+
+    def test_grok_hook_event_env_is_rejected_as_foreign_in_cursor_hook(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+    ):
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        monkeypatch.setenv("GROK_HOOK_EVENT", "PreToolUse")
+
+        _invoke(monkeypatch, _cursor_payload("preToolUse", tool_name="Grep"))
+
+        assert capfd.readouterr().out == '{"permission": "allow"}'
+        assert list(Store(Config.load()).list_sessions()) == []
+        entries = _warning_entries(tmp_path)
+        assert len(entries) == 1
+        assert entries[0]["phase"] == "foreign_payload"
+        assert "GROK_HOOK_EVENT" in entries[0]["message"]

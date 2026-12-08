@@ -35,8 +35,9 @@ async def _enable(request: Request) -> HTMLResponse:
     if not token:
         return HTMLResponse("a Logfire gateway key is required", status_code=400)
     config = request.app.state.config
+    persisted = config.persisted_logfire_settings()
     config = config.write_logfire_settings(
-        LogfireSettings(enabled=True, token=token, api_key=config.logfire.api_key)
+        LogfireSettings(enabled=True, token=token, api_key=persisted.api_key)
     )
     request.app.state.config = config
     request.app.state.store = Store(config)
@@ -45,9 +46,9 @@ async def _enable(request: Request) -> HTMLResponse:
 
 async def _disable(request: Request) -> HTMLResponse:
     config = request.app.state.config
-    settings = config.logfire
+    persisted = config.persisted_logfire_settings()
     config = config.write_logfire_settings(
-        LogfireSettings(enabled=False, token=settings.token, api_key=settings.api_key)
+        LogfireSettings(enabled=False, token=persisted.token, api_key=persisted.api_key)
     )
     request.app.state.config = config
     request.app.state.store = Store(config)
@@ -60,9 +61,9 @@ async def _save_api_key(request: Request) -> HTMLResponse:
     if not api_key:
         return HTMLResponse("a Logfire project API key is required", status_code=400)
     config = request.app.state.config
-    settings = config.logfire
+    persisted = config.persisted_logfire_settings()
     config = config.write_logfire_settings(
-        LogfireSettings(enabled=settings.enabled, token=settings.token, api_key=api_key)
+        LogfireSettings(enabled=persisted.enabled, token=persisted.token, api_key=api_key)
     )
     request.app.state.config = config
     request.app.state.store = Store(config)
