@@ -25,7 +25,9 @@ thirdeye add --grok         # Grok Build (grok CLI)
 ```
 
 `thirdeye add` is idempotent — running it twice for the same platform leaves
-the existing hook entries in place rather than duplicating them.
+the existing hook entries in place rather than duplicating them. For an
+interactive walkthrough that installs hooks, Logfire export, and bundled skills
+together, run `thirdeye setup`.
 
 Hook entries are written into each platform's own config file: Claude Code
 uses `~/.claude/settings.json`, Codex uses `~/.codex/config.toml`,
@@ -102,6 +104,25 @@ Normal `sync` and `reconcile` refresh local derived state only; export eligibili
 is opt-in via `thirdeye copilot sync --export` or `thirdeye copilot reconcile --export`.
 Passing the Copilot unit tests is not live certification of Copilot.
 
+## Grok Build, Headless VMs, and Cloud Agents
+
+See [grok-and-cloud-setup.md](grok-and-cloud-setup.md) for dedicated setup steps
+and explanations of how each mode works:
+
+- **Local Grok Build CLI (`grok`)**: Registers passive hooks in
+  `$GROK_HOME/hooks/thirdeye.json` and correlates `$GROK_HOME/sessions/`
+  transcripts and exact `costUsdTicks / 1e10` cost (`thirdeye add --grok`).
+- **Headless / Persistent Linux VM (Grok Bot)**: Installs `thrdi` for the
+  service user with `THIRDEYE_LOGFIRE_TOKEN` and `THIRDEYE_OTEL_SYNC=1` for
+  non-interactive Logfire export.
+- **Cloud Agents — In-VM Project Hooks**: Scaffolds `.cursor/hooks.json`, a
+  zero-Python `/bin/sh` fail-open shim (`.cursor/hooks/thirdeye_hook.sh`), and
+  optional `uv` bootstrapping in `.cursor/environment.json` via
+  `thirdeye cursor cloud init --with-environment`.
+- **Cloud Agents — Host-Side REST/SSE Sync & Admin Usage**: Pulls active/past
+  Cloud runs and Team/Enterprise billing usage via `thirdeye cursor sync`,
+  `watch`, `sync-usage`, and `status`.
+
 ## Verify tracing is live
 
 After the next agent run, a new session should appear:
@@ -111,6 +132,7 @@ thirdeye list                      # JSON-per-line, newest first
 thirdeye list --tree               # human-readable
 thirdeye events <sid>              # events for one session
 thirdeye copilot status            # Copilot source health, pending spool/leases
+thirdeye cursor status             # Cursor local/project hooks, Cloud keys, high-water mark
 ```
 
 `<sid>` accepts any unique prefix — usually 4-8 characters is enough.

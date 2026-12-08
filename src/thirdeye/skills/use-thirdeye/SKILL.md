@@ -1,6 +1,6 @@
 ---
 name: use-thirdeye
-description: Use when an agent needs to inspect, search, or evaluate past agent sessions captured by the thirdeye CLI — including debugging tool calls, analyzing token usage, reviewing session efficiency to suggest skill improvements, retrieving session events, and running evaluations across recorded traces.
+description: Use when an agent needs to set up, verify, or remove thirdeye tracing hooks (Claude Code, Codex, Cursor local and Cloud Agents, GitHub Copilot, Antigravity, Grok Build CLI, or headless/remote VMs) or inspect, search, or evaluate past agent sessions captured by the thirdeye CLI — including Cloud Agent REST/SSE sync and Admin usage capture, debugging tool calls, analyzing token usage, reviewing session efficiency, and running evaluations.
 ---
 
 ## Overview
@@ -13,18 +13,30 @@ so `thirdeye events abc123` works as long as `abc123` is unambiguous.
 
 ## Setting up tracing
 
-Use this when you need to enable or disable thirdeye hooks for a specific platform so that future
-sessions are captured automatically. See [setup-and-tracing.md](references/setup-and-tracing.md)
-for full instructions on installing hooks, verifying data flow, and removing hooks when done.
+Use this when you need to enable, verify, or disable thirdeye tracing for a platform or Cloud VM so sessions are captured automatically:
+
+- [setup-and-tracing.md](references/setup-and-tracing.md) — installing `thirdeye`, interactive `thirdeye setup`, per-platform local hook registration (`add`/`remove`), Copilot archive capture, verifying live traces, and the `<thirdeye_home>` storage layout.
+- [grok-and-cloud-setup.md](references/grok-and-cloud-setup.md) — dedicated setup and explanation for each Grok Build and Cloud mode: Local Grok Build CLI (`grok`), Headless / Persistent Linux VMs (Grok Bot), Cursor / Grok Build Cloud Agents in-VM project hooks (`.cursor/hooks.json` + pure `/bin/sh` shim + `uv` environment), and Host-Side Cloud REST/SSE sync + Admin usage capture.
 
 ```bash
-# Enable hooks for a platform
+# Enable local hooks for a platform (or run `thirdeye setup`)
 thirdeye add --claude
 thirdeye add --codex
 thirdeye add --cursor
 thirdeye add --copilot
 thirdeye add --antigravity
 thirdeye add --grok
+
+# Install bundled thirdeye skills for an agent harness
+thirdeye skills add --grok    # .grok/skills (also supports --claude, --codex, or default .agents/skills)
+
+# Cursor / Grok Build Cloud Agents (in-VM project hooks & host-side REST/SSE sync)
+thirdeye cursor cloud init --with-environment
+thirdeye cursor cloud remove
+thirdeye cursor status
+thirdeye cursor sync
+thirdeye cursor watch
+thirdeye cursor sync-usage
 
 # Copilot archive + derived state (watch is foreground-only; not started by add)
 thirdeye copilot status --source-home "$COPILOT_HOME"
