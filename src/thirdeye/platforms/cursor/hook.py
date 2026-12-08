@@ -183,9 +183,14 @@ def _session_end(payload: dict[str, Any]) -> None:
     session_id = _session_id(payload)
     if not session_id:
         return
+    from thirdeye.writer import utc_iso_ms
+
+    pre_end_ts = utc_iso_ms()
     config = Config.load()
+    fallback_ran = False
     try:
         if _session_needs_fallback(config, session_id):
+            fallback_ran = True
             _finalize_turn(
                 payload,
                 capture_usage=False,
@@ -206,6 +211,31 @@ def _session_end(payload: dict[str, Any]) -> None:
     seq = _emit(payload, "session_end")
     if seq is not None:
         _capture_usage(config, session_id, payload, seq)
+    if not fallback_ran:
+        from thirdeye.otel_export import _sync_mode_enabled
+        from thirdeye.platforms.cursor.cloud.admin_usage import (
+            resolve_admin_api_key,
+            should_poll_mid_run,
+        )
+
+        sd = session_dir(config.root, _PLATFORM, session_id)
+        if resolve_admin_api_key(config) and should_poll_mid_run(sd, debounce_s=10.0):
+            sync_mode = _sync_mode_enabled()
+            turn_start_ts = _resolve_turn_start_ts(
+                sd,
+                session_id,
+                generation_id=_generation_id(payload),
+                stop_seq=seq,
+                session_wide=True,
+                fallback_ts=pre_end_ts,
+            )
+            _enqueue_admin_usage(
+                payload,
+                force=True,
+                wait=sync_mode,
+                turn_start_ts=turn_start_ts,
+                retry_delays=(1.5,) if sync_mode else (5.0, 20.0),
+            )
     Store(config).close_session(session_id, platform=_PLATFORM)
 
 
@@ -252,6 +282,7 @@ def _after_response(payload: dict[str, Any]) -> None:
     seq = _emit(payload, "assistant_message")
     _emit_live(payload, seq)
     _finalize_background_subagents(payload)
+    _enqueue_admin_usage(payload, force=False, wait=False)
 
 
 def _tool_name(payload: dict[str, Any], default: str) -> str:
@@ -416,6 +447,116 @@ def _emit_task_parent(payload: dict[str, Any], seq: int | None, tool_call_id: st
         pass
 
 
+def _resolve_turn_start_ts(
+    sd: Any,
+    session_id: str,
+    *,
+    generation_id: str,
+    stop_seq: int | None,
+    session_wide: bool,
+    fallback_ts: str,
+) -> str:
+    try:
+        from datetime import UTC, timedelta
+
+        from thirdeye.platforms.cursor.cloud.admin_usage import _format_utc_iso_ms, _parse_ts
+        from thirdeye.platforms.cursor.tracing import (
+            _event_generation_id,
+            resolve_turn_generation,
+            resolve_turn_seq,
+        )
+        from thirdeye.reader import SessionReader
+
+        if sd.is_dir():
+            seq_range = (0, stop_seq + 1) if stop_seq is not None else None
+            events = list(SessionReader(sd).iter_events(seq_range=seq_range))
+            if events:
+                anchor: dict[str, Any] | None = None
+                if session_wide:
+                    anchor = next(
+                        (ev for ev in events if ev.get("t") == "session_start"),
+                        events[0],
+                    )
+                elif generation_id and stop_seq is not None:
+                    resolved_gen = resolve_turn_generation(
+                        events,
+                        generation_id=generation_id,
+                        session_id=session_id,
+                        stop_seq=stop_seq,
+                    )
+                    if resolved_gen and not bogus_generation_id(resolved_gen, session_id):
+                        turn_seq = resolve_turn_seq(
+                            events,
+                            generation_id=resolved_gen,
+                            session_id=session_id,
+                            through_seq=stop_seq,
+                        )
+                        if turn_seq is not None:
+                            anchor = next(
+                                (ev for ev in events if int(ev.get("seq") or 0) == turn_seq),
+                                None,
+                            )
+                        if anchor is None:
+                            anchor = next(
+                                (ev for ev in events if _event_generation_id(ev) == resolved_gen),
+                                None,
+                            )
+                if anchor is None:
+                    for ev in reversed(events):
+                        seq = int(ev.get("seq") or 0)
+                        if stop_seq is not None and seq > stop_seq:
+                            continue
+                        if ev.get("t") == "user_message":
+                            anchor = ev
+                            break
+                        if ev.get("t") == "turn_stop" and stop_seq is not None and seq < stop_seq:
+                            break
+                if anchor is None:
+                    anchor = events[-1]
+                dt = _parse_ts(str(anchor.get("ts") or ""))
+                if dt is not None:
+                    return _format_utc_iso_ms(dt.astimezone(UTC) - timedelta(seconds=5))
+    except Exception:
+        pass
+    return fallback_ts
+
+
+def _enqueue_admin_usage(
+    payload: dict[str, Any],
+    *,
+    force: bool,
+    wait: bool = False,
+    turn_start_ts: str | None = None,
+    retry_delays: tuple[float, ...] = (),
+) -> None:
+    session_id = _session_id(payload)
+    if not session_id:
+        return
+    try:
+        from thirdeye.platforms.cursor.cloud.admin_usage import enqueue_usage_sync_for_hook
+
+        config = Config.load()
+        sd = session_dir(config.root, _PLATFORM, session_id)
+        cloud_agent_id = (
+            _get_str(payload, "cloud_agent_id", "cloudAgentId", "agent_id", "agentId")
+            or os.environ.get("CURSOR_CLOUD_AGENT_ID")
+            or None
+        )
+        enqueue_usage_sync_for_hook(
+            config,
+            sd,
+            session_id,
+            _cwd(payload),
+            force=force,
+            wait=wait,
+            cloud_agent_id=cloud_agent_id,
+            turn_start_ts=turn_start_ts if force else None,
+            retry_delays=retry_delays,
+        )
+    except Exception:
+        pass
+
+
 def _capture_usage(config: Config, session_id: str, payload: dict[str, Any], seq: int) -> None:
     try:
         from thirdeye.platforms.cursor.usage import capture_usage_cursor
@@ -444,6 +585,9 @@ def _finalize_turn(
     session_id = _session_id(payload)
     if not session_id:
         return
+    from thirdeye.writer import utc_iso_ms
+
+    pre_export_ts = utc_iso_ms()
     config = Config.load()
     cwd = _cwd(payload)
     seq = _emit(payload, "turn_stop")
@@ -452,11 +596,11 @@ def _finalize_turn(
     if capture_usage:
         _capture_usage(config, session_id, payload, seq)
     generation_id = _generation_id(payload)
+    sd = session_dir(config.root, _PLATFORM, session_id)
     try:
         from thirdeye.otel_export import export_turn
         from thirdeye.platforms.cursor.tracing import build_session_turn, build_turn
 
-        sd = session_dir(config.root, _PLATFORM, session_id)
         if session_wide:
             turn = build_session_turn(session_dir_=sd, session_id=session_id, stop_seq=seq)
         else:
@@ -490,6 +634,28 @@ def _finalize_turn(
             except Exception:
                 pass
     _finalize_background_subagents(payload)
+    sync_mode = False
+    try:
+        from thirdeye.otel_export import _sync_mode_enabled
+
+        sync_mode = _sync_mode_enabled()
+    except Exception:
+        pass
+    turn_start_ts = _resolve_turn_start_ts(
+        sd,
+        session_id,
+        generation_id=generation_id,
+        stop_seq=seq,
+        session_wide=session_wide,
+        fallback_ts=pre_export_ts,
+    )
+    _enqueue_admin_usage(
+        payload,
+        force=True,
+        wait=sync_mode,
+        turn_start_ts=turn_start_ts,
+        retry_delays=(1.5,) if sync_mode else (5.0, 20.0),
+    )
 
 
 def _finalize_background_subagents(payload: dict[str, Any]) -> None:

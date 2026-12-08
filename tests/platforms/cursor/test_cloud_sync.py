@@ -540,6 +540,7 @@ class TestWatchCloudAgents:
             export=False,
             on_run_completed=lambda aid, rid, out: completed.append((aid, rid)),
             max_cycles=1,
+            include_usage=False,
         )
 
         # Streamed immediately before sleep, concurrently without blocking, and joined cleanly.
@@ -612,6 +613,7 @@ class TestCliHelpers:
                 "since": "2026-06-01T00:00:00Z",
                 "limit": 10,
                 "export": False,
+                "include_usage": True,
             }
         ]
 
@@ -625,6 +627,7 @@ class TestCliHelpers:
                 "interval": 1.5,
                 "agent_id": "bc_cli",
                 "export": False,
+                "include_usage": True,
             }
         ]
 

@@ -5,7 +5,12 @@ from pathlib import Path
 import click
 
 from thirdeye._compat import fsops
-from thirdeye.platforms.cursor.cloud.cli_helpers import status_cmd, sync_cmd, watch_cmd
+from thirdeye.platforms.cursor.cloud.cli_helpers import (
+    status_cmd,
+    sync_cmd,
+    sync_usage_cmd,
+    watch_cmd,
+)
 from thirdeye.platforms.cursor.install import CursorProjectHooks
 
 
@@ -15,6 +20,7 @@ def cursor_group() -> None:
 
 
 cursor_group.add_command(sync_cmd)
+cursor_group.add_command(sync_usage_cmd)
 cursor_group.add_command(watch_cmd)
 cursor_group.add_command(status_cmd)
 

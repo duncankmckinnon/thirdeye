@@ -10,6 +10,11 @@ from collections.abc import Callable
 from typing import Any
 
 from thirdeye.config import Config
+from thirdeye.platforms.cursor.cloud.admin_usage import (
+    SettlementScheduler,
+    resolve_admin_api_key,
+    sync_usage_window,
+)
 from thirdeye.platforms.cursor.cloud.client import CursorCloudApiError, CursorCloudClient
 from thirdeye.platforms.cursor.cloud.config import load_cursor_cloud_config
 from thirdeye.platforms.cursor.cloud.state import (
@@ -220,6 +225,7 @@ def watch_cloud_agents(
     on_run_completed: OnRunCompleted | None = None,
     on_poll_tick: Callable[..., Any] | None = None,
     max_cycles: int | None = None,
+    include_usage: bool = True,
 ) -> None:
     """Poll Cursor Cloud agents and stream active runs until interrupted or max_cycles."""
     if not isinstance(interval, (int, float)) or isinstance(interval, bool):
@@ -235,7 +241,87 @@ def watch_cloud_agents(
     if agent_id is not None:
         validate_agent_id(agent_id)
 
+    scheduler = SettlementScheduler() if include_usage else None
+    scheduler_lock = threading.Lock()
     active_threads: dict[tuple[str, str], threading.Thread] = {}
+    run_windows: dict[str, tuple[str, str]] = {}
+    newly_completed: list[str] = []
+
+    def _resolve_run_since(aid: str, outcome: Any) -> str:
+        from datetime import UTC, datetime, timedelta
+
+        from thirdeye.meta import read_meta
+        from thirdeye.paths import meta_path, session_dir
+        from thirdeye.platforms.cursor.cloud.admin_usage import _format_utc_iso_ms, _parse_ts
+
+        for attr in ("started_at", "created_at"):
+            raw = getattr(outcome, attr, None)
+            if isinstance(raw, str) and raw.strip():
+                dt = _parse_ts(raw)
+                if dt is not None:
+                    return _format_utc_iso_ms(dt - timedelta(seconds=60))
+        try:
+            meta = read_meta(meta_path(session_dir(config.root, _PLATFORM, aid)))
+        except Exception:
+            meta = None
+        if meta is not None and meta.started_at:
+            dt = _parse_ts(meta.started_at)
+            if dt is not None:
+                return _format_utc_iso_ms(dt - timedelta(seconds=60))
+        return _format_utc_iso_ms(datetime.now(UTC) - timedelta(hours=1))
+
+    def _combined_on_run_completed(aid: str, rid: str, outcome: Any) -> Any:
+        if scheduler is not None and resolve_admin_api_key(config):
+            since_ts = _resolve_run_since(aid, outcome)
+            with scheduler_lock:
+                existing = run_windows.get(aid)
+                if existing is None or existing[0] != rid:
+                    run_windows[aid] = (rid, since_ts)
+                if scheduler.run_id_for(aid) != rid and aid not in newly_completed:
+                    newly_completed.append(aid)
+                scheduler.schedule(aid, rid)
+        if on_run_completed is not None:
+            return on_run_completed(aid, rid, outcome)
+        return None
+
+    def _run_due_settlements() -> None:
+        if scheduler is None or not resolve_admin_api_key(config):
+            return
+        from thirdeye.writer import utc_iso_ms
+
+        with scheduler_lock:
+            due_list = list(scheduler.due_agents())
+            for imm_aid in newly_completed:
+                if imm_aid not in due_list and scheduler.run_id_for(imm_aid) is not None:
+                    due_list.append(imm_aid)
+            newly_completed.clear()
+            windows_snapshot = {aid: run_windows.get(aid, ("", "")) for aid in due_list}
+
+        for due_aid in due_list:
+            try:
+                due_rid, due_since = windows_snapshot.get(due_aid, ("", ""))
+                if not due_since:
+                    due_since = _resolve_run_since(due_aid, None)
+                res = sync_usage_window(
+                    config,
+                    since=due_since,
+                    until=utc_iso_ms(),
+                    agent_id=due_aid,
+                    export=export,
+                )
+                if res.appended > 0:
+                    with scheduler_lock:
+                        if scheduler.run_id_for(due_aid) == due_rid:
+                            scheduler.mark_settled(due_aid)
+                            run_windows.pop(due_aid, None)
+            except Exception as exc:
+                log_capture_error(
+                    thirdeye_home=config.root,
+                    phase="cursor_cloud_watch_usage",
+                    error=exc,
+                    platform=_PLATFORM,
+                    session_id=due_aid,
+                )
 
     try:
         sync_cloud_agents(
@@ -243,14 +329,15 @@ def watch_cloud_agents(
             resolved_client,
             agent_id=agent_id,
             export=export,
-            on_run_completed=on_run_completed,
+            on_run_completed=_combined_on_run_completed,
+            include_usage=include_usage,
         )
         _stream_active_runs(
             config,
             resolved_client,
             agent_id=agent_id,
             export=export,
-            on_run_completed=on_run_completed,
+            on_run_completed=_combined_on_run_completed,
             active_threads=active_threads,
         )
         cycle = 1
@@ -261,14 +348,15 @@ def watch_cloud_agents(
                 resolved_client,
                 agent_id=agent_id,
                 export=export,
-                on_run_completed=on_run_completed,
+                on_run_completed=_combined_on_run_completed,
                 active_threads=active_threads,
             )
             _prune_finished_threads(active_threads)
             sync_kwargs: dict[str, Any] = {
                 "agent_id": agent_id,
                 "export": export,
-                "on_run_completed": on_run_completed,
+                "on_run_completed": _combined_on_run_completed,
+                "include_usage": False,
             }
             if active_threads:
                 sync_kwargs["skip_runs"] = set(active_threads)
@@ -283,6 +371,7 @@ def watch_cloud_agents(
                     platform=_PLATFORM,
                     session_id=agent_id or "",
                 )
+            _run_due_settlements()
             if on_poll_tick is not None and summary is not None:
                 _invoke_poll_tick(on_poll_tick, cycle, summary)
             cycle += 1
@@ -290,5 +379,6 @@ def watch_cloud_agents(
             for worker in list(active_threads.values()):
                 worker.join()
             _prune_finished_threads(active_threads)
+            _run_due_settlements()
     except KeyboardInterrupt:
         return

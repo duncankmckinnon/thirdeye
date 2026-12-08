@@ -319,6 +319,10 @@ def _process_job(job_path: Path, *, ignore_missing: bool = False) -> str | None:
                     parent_span_id=payload["parent_span_id"],
                     turn=payload["turn"],
                 )
+            elif kind == "cursor_usage_sync":
+                from thirdeye.platforms.cursor.cloud.admin_usage import run_usage_sync_job
+
+                run_usage_sync_job(config, payload)
         except Exception as exc:
             _log_worker_failure(kind=str(kind or ""), payload=payload, error=exc)
         finally:

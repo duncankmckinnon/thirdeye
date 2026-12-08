@@ -6,11 +6,15 @@ import os
 from collections.abc import Iterable
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from thirdeye.config import Config
 from thirdeye.paths import session_dir
+from thirdeye.platforms.cursor.cloud.admin_usage import (
+    resolve_admin_api_key,
+    sync_usage_window,
+)
 from thirdeye.platforms.cursor.cloud.client import CursorCloudApiError, CursorCloudClient
 from thirdeye.platforms.cursor.cloud.config import load_cursor_cloud_config
 from thirdeye.platforms.cursor.cloud.state import (
@@ -599,6 +603,7 @@ def sync_cloud_agents(
     limit: int = _DEFAULT_LIMIT,
     export: bool = True,
     on_run_completed: OnRunCompleted | None = None,
+    include_usage: bool = True,
     skip_runs: AbstractSet[tuple[str, str]] | None = None,
 ) -> CloudSyncSummary:
     """Sync completed Cursor Cloud agent runs into the local Thirdeye store."""
@@ -735,6 +740,32 @@ def sync_cloud_agents(
         last_sync_ts=last_sync_ts,
         high_water_ts=high_water,
     )
+    if include_usage and resolve_admin_api_key(config):
+        if isinstance(since, datetime):
+            dt = since.replace(tzinfo=UTC) if since.tzinfo is None else since.astimezone(UTC)
+            usage_since = dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        elif isinstance(since, str) and since.strip():
+            usage_since = since.strip()
+        else:
+            usage_since = (datetime.now(UTC) - timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%S.%f")[
+                :-3
+            ] + "Z"
+        try:
+            sync_usage_window(
+                config,
+                since=usage_since,
+                until=last_sync_ts,
+                agent_id=agent_id,
+                export=export,
+            )
+        except Exception as exc:
+            log_capture_error(
+                thirdeye_home=config.root,
+                phase="cursor_cloud_sync_usage",
+                error=exc,
+                platform=_PLATFORM,
+                session_id=agent_id or "",
+            )
     return CloudSyncSummary(
         agents_seen=agents_seen,
         runs_seen=runs_seen,
