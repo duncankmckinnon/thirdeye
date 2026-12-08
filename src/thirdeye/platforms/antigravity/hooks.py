@@ -18,7 +18,17 @@ from thirdeye.env_capture import capture_env, env_to_tag
 from thirdeye.meta import read_meta, write_meta
 from thirdeye.paths import meta_path, session_dir
 from thirdeye.platforms.antigravity.constants import PLATFORM_NAME, STRIP_KEYS
-from thirdeye.platforms.antigravity.transcript import latest_user_input_step
+from thirdeye.platforms.antigravity.subagents import (
+    SUBAGENT_TOOL_NAMES,
+    read_parent_link,
+    record_parent_links_for_tool,
+)
+from thirdeye.platforms.antigravity.transcript import (
+    extract_compaction_steps,
+    latest_assistant_text_since,
+    latest_user_input_step,
+    slice_turn_steps,
+)
 from thirdeye.platforms.provenance import foreign_payload_reason
 from thirdeye.reader import SessionReader
 from thirdeye.span_ids import turn_span_id
@@ -27,7 +37,13 @@ from thirdeye.tags import TagStore, extract_hashtags
 from thirdeye.usage.errlog import log_capture_error
 
 
-class OpenTurnMarker(TypedDict):
+class _OptionalOpenTurnFields(TypedDict, total=False):
+    committed_call_ids: list[str]
+    committed_tool_use_ids: list[str]
+    compacted_step_indices: list[int]
+
+
+class OpenTurnMarker(_OptionalOpenTurnFields):
     turn_seq: int
     turn_span_id: str
     start_ts: str
@@ -39,7 +55,20 @@ class OpenTurnMarker(TypedDict):
     last_invocation_num: int
 
 
-_OPEN_TURN_FIELDS = frozenset(OpenTurnMarker.__annotations__)
+_REQUIRED_OPEN_TURN_FIELDS = frozenset(
+    {
+        "turn_seq",
+        "turn_span_id",
+        "start_ts",
+        "prompt",
+        "transcript_path",
+        "transcript_offset",
+        "transcript_source",
+        "user_step_index",
+        "last_invocation_num",
+    }
+)
+_COMMITTED_ID_LIMIT = 512
 _MARKER_LOCK = threading.Lock()
 
 
@@ -59,6 +88,17 @@ def _locked_open_turn(sd: Path, mode: LockMode) -> Iterator[None]:
             yield
 
 
+def _valid_str_list(value: object) -> bool:
+    return value is None or (isinstance(value, list) and all(isinstance(i, str) for i in value))
+
+
+def _valid_int_list(value: object) -> bool:
+    return value is None or (
+        isinstance(value, list)
+        and all(isinstance(i, int) and not isinstance(i, bool) for i in value)
+    )
+
+
 def _read_open_turn_unlocked(sd: Path) -> OpenTurnMarker | None:
     path = _open_turn_path(sd)
     if not path.is_file():
@@ -67,7 +107,7 @@ def _read_open_turn_unlocked(sd: Path) -> OpenTurnMarker | None:
         marker = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError):
         return None
-    if not isinstance(marker, dict) or not _OPEN_TURN_FIELDS.issubset(marker):
+    if not isinstance(marker, dict) or not _REQUIRED_OPEN_TURN_FIELDS.issubset(marker):
         return None
     turn_seq = marker.get("turn_seq")
     offset = marker.get("transcript_offset")
@@ -84,9 +124,20 @@ def _read_open_turn_unlocked(sd: Path) -> OpenTurnMarker | None:
         or not isinstance(marker.get("turn_span_id"), str)
         or not isinstance(marker.get("start_ts"), str)
         or not isinstance(marker.get("prompt"), str)
+        or not _valid_str_list(marker.get("committed_call_ids"))
+        or not _valid_str_list(marker.get("committed_tool_use_ids"))
+        or not _valid_int_list(marker.get("compacted_step_indices"))
     ):
         return None
     return cast(OpenTurnMarker, marker)
+
+
+def committed_call_ids(marker: OpenTurnMarker) -> list[str]:
+    return list(marker.get("committed_call_ids") or [])
+
+
+def committed_tool_use_ids(marker: OpenTurnMarker) -> list[str]:
+    return list(marker.get("committed_tool_use_ids") or [])
 
 
 def _read_open_turn(sd: Path) -> OpenTurnMarker | None:
@@ -100,6 +151,25 @@ def _read_open_turn(sd: Path) -> OpenTurnMarker | None:
 def _write_open_turn(sd: Path, marker: OpenTurnMarker) -> None:
     with _locked_open_turn(sd, LockMode.EXCLUSIVE):
         _open_turn_path(sd).write_text(json.dumps(marker), encoding="utf-8", newline="\n")
+
+
+def _record_committed_spans_unlocked(
+    sd: Path,
+    marker: OpenTurnMarker,
+    *,
+    newly_committed_call_ids: list[str] | None = None,
+    newly_committed_tool_use_ids: list[str] | None = None,
+) -> None:
+    updated = dict(marker)
+    if newly_committed_call_ids:
+        merged = committed_call_ids(marker)
+        merged.extend(i for i in newly_committed_call_ids if i not in merged)
+        updated["committed_call_ids"] = merged[-_COMMITTED_ID_LIMIT:]
+    if newly_committed_tool_use_ids:
+        merged_tools = committed_tool_use_ids(marker)
+        merged_tools.extend(i for i in newly_committed_tool_use_ids if i not in merged_tools)
+        updated["committed_tool_use_ids"] = merged_tools[-_COMMITTED_ID_LIMIT:]
+    _open_turn_path(sd).write_text(json.dumps(updated), encoding="utf-8", newline="\n")
 
 
 def _delete_open_turn(sd: Path, *, expected_turn_seq: int) -> bool:
@@ -199,6 +269,103 @@ def _reject_foreign_payload(payload: dict[str, Any]) -> bool:
     return True
 
 
+def _emit_compaction_events(
+    config: Config,
+    sd: Path,
+    sid: str,
+    cwd: str,
+    transcript_path: str | None,
+) -> None:
+    """Emit local ``compact_end`` events for any new transcript ``CHECKPOINT`` steps."""
+    try:
+        with _locked_open_turn(sd, LockMode.EXCLUSIVE):
+            marker = _read_open_turn_unlocked(sd)
+            if marker is None:
+                return
+            tx_path = transcript_path or marker["transcript_path"]
+            steps, _ = slice_turn_steps(
+                tx_path,
+                offset=marker["transcript_offset"],
+                source_name=marker["transcript_source"],
+            )
+            compactions = extract_compaction_steps(steps)
+            if not compactions:
+                return
+            seen = list(marker.get("compacted_step_indices") or [])
+            seen_set = set(seen)
+            store = Store(config)
+            added = False
+            for step in compactions:
+                step_idx = step.get("step_index")
+                if not isinstance(step_idx, int) or isinstance(step_idx, bool):
+                    continue
+                if step_idx in seen_set:
+                    continue
+                data: dict[str, Any] = {
+                    "step_idx": step_idx,
+                    "step_type": str(step.get("type") or ""),
+                }
+                if step.get("created_at"):
+                    data["created_at"] = str(step["created_at"])
+                store.append_event(
+                    session_id=sid,
+                    platform=PLATFORM_NAME,
+                    cwd=cwd,
+                    t="compact_end",
+                    data=data,
+                )
+                seen.append(step_idx)
+                seen_set.add(step_idx)
+                added = True
+            if added:
+                updated = dict(marker)
+                updated["compacted_step_indices"] = seen[-_COMMITTED_ID_LIMIT:]
+                _open_turn_path(sd).write_text(json.dumps(updated), encoding="utf-8", newline="\n")
+    except Exception:
+        pass
+
+
+def _export_built_turn(
+    config: Config,
+    sd: Path,
+    sid: str,
+    cwd: str,
+    turn: Any,
+    *,
+    turn_seq: int,
+) -> None:
+    """Route turn export to either the parent trace (for subagents) or this session."""
+    from thirdeye.otel_export import export_subagent_turn, export_turn
+
+    parent_link = read_parent_link(sd)
+    if parent_link is not None:
+        parent_sid = parent_link["parent_session_id"]
+        parent_sd = session_dir(config.root, PLATFORM_NAME, parent_sid)
+        attrs = dict(turn.get("attributes") or {})
+        attrs["thirdeye.subagent.id"] = sid
+        if parent_link["subagent_type"]:
+            attrs["thirdeye.subagent.type"] = parent_link["subagent_type"]
+        if parent_link["subagent_role"]:
+            attrs["thirdeye.subagent.role"] = parent_link["subagent_role"]
+        sub_turn = {
+            **turn,
+            "turn_id": f"{sid}:{turn_seq}",
+            "attributes": attrs,
+        }
+        export_subagent_turn(
+            config,
+            parent_sd,
+            parent_sid,
+            PLATFORM_NAME,
+            cwd,
+            sub_turn,
+            tool_use_id=parent_link["parent_tool_call_id"],
+        )
+        return
+
+    export_turn(config, sd, sid, PLATFORM_NAME, cwd, turn)
+
+
 def _close_interrupted_turn(
     config: Config,
     sd: Path,
@@ -208,7 +375,6 @@ def _close_interrupted_turn(
     proving_seq: int,
 ) -> None:
     """Export an abandoned open turn as ``interrupted`` before starting a new one."""
-    from thirdeye.otel_export import export_turn
     from thirdeye.platforms.antigravity.tracing import build_turn
     from thirdeye.platforms.antigravity.usage import capture_usage_antigravity
 
@@ -233,9 +399,12 @@ def _close_interrupted_turn(
             transcript_source=marker["transcript_source"],
             status="interrupted",
             turn_span_id_override=marker["turn_span_id"],
+            committed_call_ids=committed_call_ids(marker),
+            committed_tool_use_ids=committed_tool_use_ids(marker),
+            thirdeye_home=config.root,
         )
         _delete_open_turn(sd, expected_turn_seq=marker["turn_seq"])
-        export_turn(config, sd, sid, PLATFORM_NAME, cwd, turn)
+        _export_built_turn(config, sd, sid, cwd, turn, turn_seq=marker["turn_seq"])
     except Exception:
         _delete_open_turn(sd, expected_turn_seq=marker["turn_seq"])
 
@@ -382,23 +551,36 @@ def _handle_pre_invocation(payload: dict[str, Any]) -> None:
 
 
 def _handle_post_tool_use(payload: dict[str, Any]) -> None:
+    from thirdeye.platforms.antigravity.live_spans import emit_live_spans
+
     sid = _session_id(payload)
     if not sid:
         return
     cwd = _cwd(payload)
     config = Config.load()
+    sd = session_dir(config.root, PLATFORM_NAME, sid)
 
     tool_call = payload.get("toolCall")
     tc = tool_call if isinstance(tool_call, dict) else {}
+    tool_name = str(tc["name"]) if tc.get("name") is not None else ""
+    tool_use_id = str(tc["id"]) if tc.get("id") is not None else ""
+    tool_input = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+    raw_step_idx = payload.get("stepIdx")
+    step_idx = (
+        raw_step_idx
+        if isinstance(raw_step_idx, int) and not isinstance(raw_step_idx, bool)
+        else None
+    )
+
     data: dict[str, Any] = {}
-    if tc.get("name") is not None:
-        data["tool_name"] = str(tc["name"])
-    if tc.get("id") is not None:
-        data["tool_use_id"] = str(tc["id"])
+    if tool_name:
+        data["tool_name"] = tool_name
+    if tool_use_id:
+        data["tool_use_id"] = tool_use_id
     if "args" in tc:
         data["tool_input"] = tc["args"]
-    if payload.get("stepIdx") is not None:
-        data["step_idx"] = payload["stepIdx"]
+    if raw_step_idx is not None:
+        data["step_idx"] = raw_step_idx
     if payload.get("error"):
         data["error"] = str(payload["error"])
     if payload.get("modelName"):
@@ -412,28 +594,30 @@ def _handle_post_tool_use(payload: dict[str, Any]) -> None:
         data=data,
     )
 
+    tx_path = _transcript_path(payload)
+    marker = _read_open_turn(sd)
+
+    if tool_name in SUBAGENT_TOOL_NAMES and tool_use_id and step_idx is not None:
+        try:
+            record_parent_links_for_tool(
+                config=config,
+                parent_session_id=sid,
+                parent_transcript_path=tx_path or (marker["transcript_path"] if marker else None),
+                tool_name=tool_name,
+                tool_use_id=tool_use_id,
+                tool_input=tool_input,
+                step_idx=step_idx,
+                transcript_offset=marker["transcript_offset"] if marker else 0,
+                transcript_source=marker["transcript_source"] if marker else None,
+            )
+        except Exception:
+            pass
+
+    emit_live_spans(config, sd, sid, cwd, transcript_path=tx_path)
+
 
 def _handle_post_invocation(payload: dict[str, Any]) -> None:
-    from thirdeye.platforms.antigravity.usage import capture_usage_antigravity
-
-    sid = _session_id(payload)
-    if not sid:
-        return
-    config = Config.load()
-    sd = session_dir(config.root, PLATFORM_NAME, sid)
-    marker = _read_open_turn(sd)
-    triggering_seq = marker["turn_seq"] if marker is not None else 0
-    capture_usage_antigravity(
-        thirdeye_home=config.root,
-        session_id=sid,
-        transcript_path=_transcript_path(payload),
-        triggering_seq=triggering_seq,
-    )
-
-
-def _handle_stop(payload: dict[str, Any]) -> None:
-    from thirdeye.otel_export import export_turn
-    from thirdeye.platforms.antigravity.tracing import build_turn, termination_to_status
+    from thirdeye.platforms.antigravity.live_spans import emit_live_spans
     from thirdeye.platforms.antigravity.usage import capture_usage_antigravity
 
     sid = _session_id(payload)
@@ -443,12 +627,48 @@ def _handle_stop(payload: dict[str, Any]) -> None:
     config = Config.load()
     sd = session_dir(config.root, PLATFORM_NAME, sid)
     marker = _read_open_turn(sd)
+    triggering_seq = marker["turn_seq"] if marker is not None else 0
+    tx_path = _transcript_path(payload)
+
+    capture_usage_antigravity(
+        thirdeye_home=config.root,
+        session_id=sid,
+        transcript_path=tx_path,
+        triggering_seq=triggering_seq,
+    )
+    _emit_compaction_events(config, sd, sid, cwd, tx_path)
+    emit_live_spans(config, sd, sid, cwd, transcript_path=tx_path)
+
+
+def _handle_stop(payload: dict[str, Any]) -> None:
+    from thirdeye.platforms.antigravity.tracing import build_turn, termination_to_status
+    from thirdeye.platforms.antigravity.usage import capture_usage_antigravity
+
+    sid = _session_id(payload)
+    if not sid:
+        return
+    cwd = _cwd(payload)
+    config = Config.load()
+    sd = session_dir(config.root, PLATFORM_NAME, sid)
+    tx_path_in = _transcript_path(payload)
+
+    _emit_compaction_events(config, sd, sid, cwd, tx_path_in)
+    marker = _read_open_turn(sd)
+    tx_path = tx_path_in or (marker["transcript_path"] if marker else None)
 
     data = _strip_payload(payload)
     if "terminationReason" in payload:
         data["termination_reason"] = payload["terminationReason"]
     if payload.get("error"):
         data["error"] = str(payload["error"])
+
+    assistant_text = latest_assistant_text_since(
+        tx_path,
+        offset=marker["transcript_offset"] if marker is not None else None,
+        source_name=marker["transcript_source"] if marker is not None else None,
+    )
+    if assistant_text:
+        data["response"] = assistant_text
 
     seq = Store(config).append_event(
         session_id=sid,
@@ -460,7 +680,6 @@ def _handle_stop(payload: dict[str, Any]) -> None:
     if seq is None:
         return
 
-    tx_path = _transcript_path(payload) or (marker["transcript_path"] if marker else None)
     capture_usage_antigravity(
         thirdeye_home=config.root,
         session_id=sid,
@@ -497,10 +716,13 @@ def _handle_stop(payload: dict[str, Any]) -> None:
             status=status,
             turn_span_id_override=marker["turn_span_id"] if marker is not None else None,
             extra_attributes=extra_attrs,
+            committed_call_ids=committed_call_ids(marker) if marker is not None else None,
+            committed_tool_use_ids=committed_tool_use_ids(marker) if marker is not None else None,
+            thirdeye_home=config.root,
         )
         if marker is not None:
             _delete_open_turn(sd, expected_turn_seq=marker["turn_seq"])
-        export_turn(config, sd, sid, PLATFORM_NAME, cwd, turn)
+        _export_built_turn(config, sd, sid, cwd, turn, turn_seq=turn_seq)
     except Exception as exc:
         log_capture_error(
             thirdeye_home=config.root,

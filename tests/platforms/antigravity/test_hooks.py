@@ -229,6 +229,7 @@ def test_full_turn_lifecycle_deduplicates_pre_invocation_and_exports_turn(
         "tool_result",
         "assistant_message",
     ]
+    assert events[-1]["data"]["response"] == "All tests pass now."
     all_tags = [tag for seq_tags in TagStore(sd).all_tags().values() for tag in seq_tags]
     assert "bugfix" in all_tags
 
@@ -329,3 +330,76 @@ def test_foreign_cursor_payload_is_rejected(
     errlog = usage_log_path(cfg.root)
     assert errlog.is_file()
     assert "foreign_payload" in errlog.read_text(encoding="utf-8")
+
+
+def test_checkpoint_step_emits_deduplicated_compact_end_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    compact = tmp_path / "transcript.jsonl"
+    full = tmp_path / "transcript_full.jsonl"
+    _write_transcript(
+        full,
+        [
+            {
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "created_at": "2026-12-07T22:24:42Z",
+                "content": "summarize",
+            }
+        ],
+    )
+    common = {
+        "conversationId": "conv-compact-ev",
+        "cwd": str(tmp_path),
+        "transcriptPath": str(compact),
+        "lastUserInput": "summarize",
+    }
+    _run_hook(monkeypatch, {**common, "hookEventName": "PreInvocation", "invocationNum": 0})
+
+    with full.open("a", encoding="utf-8") as fh:
+        fh.write(
+            json.dumps(
+                {
+                    "step_index": 1,
+                    "type": "CHECKPOINT",
+                    "source": "SYSTEM",
+                    "status": "DONE",
+                    "created_at": "2026-12-07T22:24:43Z",
+                    "content": "Context compacted",
+                }
+            )
+            + "\n"
+        )
+        fh.write(
+            json.dumps(
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-07T22:24:44Z",
+                    "model": "gemini-2.5-pro",
+                    "input_tokens": 300,
+                    "output_tokens": 20,
+                    "content": "Compacted summary.",
+                }
+            )
+            + "\n"
+        )
+
+    _run_hook(monkeypatch, {**common, "hookEventName": "PostInvocation", "invocationNum": 0})
+    exported: list[dict] = []
+    with patch(
+        "thirdeye.otel_export.export_turn",
+        side_effect=lambda cfg, sd, sid, plat, cwd, turn: exported.append(turn),
+    ):
+        _run_hook(
+            monkeypatch,
+            {**common, "hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL"},
+        )
+
+    cfg = Config.load()
+    sd = session_dir(cfg.root, "antigravity", "conv-compact-ev")
+    events = list(SessionReader(sd).iter_events())
+    assert [e["t"] for e in events] == ["user_message", "compact_end", "assistant_message"]
+    assert events[1]["data"]["step_idx"] == 1
+    assert exported[0]["attributes"]["antigravity.compacted"] is True
+    assert exported[0]["attributes"]["antigravity.compaction_count"] == 1
