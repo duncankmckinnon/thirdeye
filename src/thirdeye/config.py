@@ -46,6 +46,36 @@ def _coerce_patterns(value: Any) -> tuple[str, ...]:
     return ()
 
 
+DEFAULT_CURSOR_API_BASE = "https://api.cursor.com"
+
+
+def _clean_str(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+@dataclass(frozen=True)
+class CursorSettings:
+    """Resolved Cursor Cloud & Admin API settings, from env vars or ``config.yaml``."""
+
+    api_key: str | None = field(default=None, repr=False)
+    admin_api_key: str | None = field(default=None, repr=False)
+    api_base: str | None = None
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any] | None) -> CursorSettings:
+        raw = raw if isinstance(raw, dict) else {}
+        raw_base = _clean_str(raw.get("api_base"))
+        api_base = raw_base.rstrip("/") or None if raw_base else None
+        return cls(
+            api_key=_clean_str(raw.get("api_key")),
+            admin_api_key=_clean_str(raw.get("admin_api_key")),
+            api_base=api_base,
+        )
+
+
 @dataclass(frozen=True)
 class LogfireSettings:
     """Persisted Logfire export settings, read from config.yaml's ``logfire`` key.
@@ -101,6 +131,7 @@ class Config:
     root: Path
     capture_env_patterns: tuple[str, ...] = ()
     logfire: LogfireSettings = field(default_factory=LogfireSettings)
+    cursor: CursorSettings = field(default_factory=CursorSettings)
 
     @classmethod
     def load(cls, root: Path | None = None) -> Config:
@@ -130,10 +161,33 @@ class Config:
         if env_api_key:
             api_key = env_api_key
 
+        base_cursor = CursorSettings.from_dict(raw.get("cursor"))
+        cursor_api_key = (
+            _clean_str(os.environ.get("THIRDEYE_CURSOR_API_KEY"))
+            or _clean_str(os.environ.get("CURSOR_API_KEY"))
+            or base_cursor.api_key
+        )
+        cursor_admin_api_key = (
+            _clean_str(os.environ.get("THIRDEYE_CURSOR_ADMIN_API_KEY"))
+            or _clean_str(os.environ.get("CURSOR_ADMIN_API_KEY"))
+            or base_cursor.admin_api_key
+        )
+        raw_cursor_base = (
+            _clean_str(os.environ.get("THIRDEYE_CURSOR_API_BASE"))
+            or base_cursor.api_base
+            or DEFAULT_CURSOR_API_BASE
+        )
+        cursor_api_base = raw_cursor_base.rstrip("/") or DEFAULT_CURSOR_API_BASE
+
         return cls(
             root=resolved,
             capture_env_patterns=patterns,
             logfire=LogfireSettings(enabled=enabled, token=token, api_key=api_key),
+            cursor=CursorSettings(
+                api_key=cursor_api_key,
+                admin_api_key=cursor_admin_api_key,
+                api_base=cursor_api_base,
+            ),
         )
 
     @property

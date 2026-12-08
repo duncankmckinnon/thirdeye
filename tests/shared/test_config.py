@@ -303,3 +303,49 @@ class TestPersistedLogfireSettingsAndEnvLeakGuard:
         assert on_disk == {"enabled": False, "token": "disk-tok", "api_key": None}
         assert "env-secret-tok" not in (tmp_path / "config.yaml").read_text(encoding="utf-8")
         assert "env-secret-api" not in (tmp_path / "config.yaml").read_text(encoding="utf-8")
+
+
+class TestCursorSettings:
+    def test_defaults_and_secret_repr_redacted(self, tmp_path: Path) -> None:
+        from thirdeye.config import CursorSettings
+
+        settings = CursorSettings(api_key="cur-secret", admin_api_key="adm-secret")
+        assert "cur-secret" not in repr(settings)
+        assert "adm-secret" not in repr(settings)
+        cfg = Config(root=tmp_path)
+        assert cfg.cursor == CursorSettings()
+
+    def test_load_env_precedence_and_yaml_fallback(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        (tmp_path / "config.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "cursor": {
+                        "api_key": "yaml-key",
+                        "admin_api_key": "yaml-admin",
+                        "api_base": "https://yaml.cursor.test/",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("CURSOR_API_KEY", "cursor-env-key")
+        monkeypatch.setenv("THIRDEYE_CURSOR_API_KEY", "te-env-key")
+        monkeypatch.setenv("CURSOR_ADMIN_API_KEY", "cursor-env-admin")
+
+        cfg = Config.load()
+        assert cfg.cursor.api_key == "te-env-key"
+        assert cfg.cursor.admin_api_key == "cursor-env-admin"
+        assert cfg.cursor.api_base == "https://yaml.cursor.test"
+
+    def test_cursor_cli_registers_sync_watch_status(self) -> None:
+        from click.testing import CliRunner
+
+        from thirdeye.cli import main
+
+        res = CliRunner().invoke(main, ["cursor", "--help"])
+        assert res.exit_code == 0
+        for sub in ("cloud", "sync", "watch", "status"):
+            assert sub in res.output

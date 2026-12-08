@@ -36,6 +36,8 @@ def _never_touch_real_platform_configs(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.delenv("GROK_HOOK_EVENT", raising=False)
     monkeypatch.delenv("CURSOR_CLOUD", raising=False)
     monkeypatch.delenv("CURSOR_TRACE_HOSTING", raising=False)
+    monkeypatch.delenv("CURSOR_API_KEY", raising=False)
+    monkeypatch.delenv("CURSOR_ADMIN_API_KEY", raising=False)
     # Every runtime `Path.home()` lookup, and thirdeye's own default store,
     # resolve inside the test instead of the developer's real home. Tests that
     # need a specific THIRDEYE_HOME still set their own over this one.
