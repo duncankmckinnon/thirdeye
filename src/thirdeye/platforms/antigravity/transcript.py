@@ -24,6 +24,7 @@ from typing import Any
 _DATETIME_RE = re.compile(r"\d{4}-?\d{2}-?\d{2}[T ]\d{2}:?\d{2}")
 _USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
 _TIMESTAMP_HEADER_RE = re.compile(r"^(Created At|Completed At):\s*(.+?)\s*$")
+COMPACTION_STEP_TYPES = frozenset({"CHECKPOINT", "COMPACT", "COMPACTION"})
 
 
 @dataclass(frozen=True)
@@ -186,3 +187,81 @@ def latest_user_input_step(transcript_path: str | None) -> tuple[int | None, int
             )
             return idx_int, step.offset, path.name
     return None, end_offset, path.name
+
+
+def slice_turn_steps(
+    transcript_path: str | None,
+    *,
+    offset: int | None = None,
+    source_name: str | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Read the current turn's transcript steps, stopping before any subsequent ``USER_INPUT``."""
+    resolved, is_full = resolve_transcript_path(transcript_path)
+    if resolved is None:
+        return [], False
+
+    if offset is not None and source_name in (None, resolved.name):
+        raw_steps, _ = read_transcript_steps(resolved, offset)
+        steps = [s.data for s in raw_steps]
+    else:
+        all_steps, _ = read_transcript_steps(resolved, 0)
+        last_user_pos = 0
+        for idx, step in enumerate(all_steps):
+            if step.data.get("type") == "USER_INPUT":
+                last_user_pos = idx
+        steps = [s.data for s in all_steps[last_user_pos:]]
+
+    turn_steps: list[dict[str, Any]] = []
+    seen_turn_content = False
+    for step in steps:
+        if step.get("type") == "USER_INPUT" and seen_turn_content:
+            break
+        turn_steps.append(step)
+        if step.get("type") in {"USER_INPUT", "PLANNER_RESPONSE"}:
+            seen_turn_content = True
+    return turn_steps, is_full
+
+
+def latest_assistant_text_since(
+    transcript_path: str | None,
+    *,
+    offset: int | None = None,
+    source_name: str | None = None,
+) -> str:
+    """Return the last non-empty ``PLANNER_RESPONSE.content`` text for the current turn."""
+    steps, _ = slice_turn_steps(transcript_path, offset=offset, source_name=source_name)
+    for step in reversed(steps):
+        if step.get("type") == "PLANNER_RESPONSE":
+            content = step.get("content")
+            if isinstance(content, str) and content.strip():
+                return content
+    return ""
+
+
+def find_step_by_index(
+    transcript_path: str | None,
+    step_index: int,
+    *,
+    offset: int = 0,
+    source_name: str | None = None,
+) -> dict[str, Any] | None:
+    """Locate a transcript step by its ``step_index``, searching from ``offset`` first."""
+    resolved, _ = resolve_transcript_path(transcript_path)
+    if resolved is None:
+        return None
+    start = offset if source_name in (None, resolved.name) else 0
+    steps, _ = read_transcript_steps(resolved, start)
+    for step in reversed(steps):
+        if step.data.get("step_index") == step_index:
+            return step.data
+    if start > 0:
+        all_steps, _ = read_transcript_steps(resolved, 0)
+        for step in reversed(all_steps):
+            if step.data.get("step_index") == step_index:
+                return step.data
+    return None
+
+
+def extract_compaction_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return compaction / checkpoint steps from a sequence of transcript steps."""
+    return [step for step in steps if str(step.get("type") or "").upper() in COMPACTION_STEP_TYPES]

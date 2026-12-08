@@ -499,3 +499,108 @@ def test_build_turn_populates_mcp_metadata_and_precise_tool_end_ts() -> None:
     assert tc["end_ts"] == "2026-12-07T22:58:05.842Z"
     assert tc["attributes"]["thirdeye.tool.mcp_server"] == "logfire"
     assert tc["attributes"]["thirdeye.tool.mcp_tool"] == "query_run"
+
+
+def test_extract_turn_details_detects_exit_codes_media_and_permissions() -> None:
+    from thirdeye.platforms.antigravity.tracing import extract_turn_details
+
+    steps = [
+        {
+            "step_index": 0,
+            "type": "USER_INPUT",
+            "created_at": "2026-12-07T22:58:00Z",
+            "content": "<USER_REQUEST>\nInspect screenshot and push\n</USER_REQUEST>",
+            "media": [{"mime_type": "image/png", "uri": "file:///tmp/screen.png"}],
+        },
+        {
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-12-07T22:58:01Z",
+            "model": "gemini-2.5-pro",
+            "input_tokens": 200,
+            "output_tokens": 50,
+            "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "false"}},
+                {
+                    "name": "run_command",
+                    "args": {"CommandLine": "git push", "BypassSandbox": True},
+                },
+                {"name": "edit_file", "args": {"Path": "/x.py"}},
+                {"name": "run_command", "args": {"CommandLine": "sleep 60"}},
+            ],
+        },
+        {
+            "step_index": 2,
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-07T22:58:02Z",
+            "content": (
+                "Created At: 2026-12-07T22:58:02Z\n"
+                "Completed At: 2026-12-07T22:58:03Z\n"
+                "Command exited with code 2.\nfailure output"
+            ),
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-07T22:58:04Z",
+            "content": (
+                "Created At: 2026-12-07T22:58:04Z\n"
+                "Completed At: 2026-12-07T22:58:05Z\n"
+                "Command exited with code 0.\npushed"
+            ),
+        },
+        {
+            "step_index": 4,
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-07T22:58:05Z",
+            "content": (
+                "Created At: 2026-12-07T22:58:05Z\n"
+                "Completed At: 2026-12-07T22:58:05Z\n"
+                "Encountered error in tool execution: target content not found"
+            ),
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "created_at": "2026-12-07T22:58:06Z",
+            "content": "Created At: 2026-12-07T22:58:06Z\nTool is running as a background task",
+        },
+    ]
+
+    calls, user_text, perms = extract_turn_details(
+        steps,
+        session_id="conv-cov",
+        tool_events=[],
+        is_full=True,
+        fallback_start_ts="2026-12-07T22:58:00.000Z",
+        fallback_end_ts="2026-12-07T22:58:07.000Z",
+    )
+
+    assert user_text == "Inspect screenshot and push"
+    input_parts = calls[0]["input_messages"][0]["parts"]
+    assert input_parts[1] == {
+        "type": "uri",
+        "modality": "image",
+        "mime_type": "image/png",
+        "uri": "file:///tmp/screen.png",
+    }
+
+    tc_fail, tc_bypass, tc_edit_err, tc_bg = calls[0]["tool_calls"]
+    assert tc_fail["error"] == "Command exited with code 2"
+    assert tc_fail["attributes"]["thirdeye.tool.exit_code"] == 2
+
+    assert "error" not in tc_bypass
+    assert tc_bypass["attributes"]["thirdeye.tool.exit_code"] == 0
+    assert tc_bypass["attributes"]["antigravity.bypass_sandbox"] is True
+
+    assert tc_edit_err["error"] == "Encountered error in tool execution: target content not found"
+    assert tc_bg["attributes"]["antigravity.tool.backgrounded"] is True
+
+    assert len(perms) == 1
+    assert perms[0]["tool_name"] == "run_command"
+    assert perms[0]["attributes"]["thirdeye.permission.decision"] == "approved"
+    assert perms[0]["attributes"]["antigravity.bypass_sandbox"] is True
