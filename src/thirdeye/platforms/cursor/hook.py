@@ -6,7 +6,7 @@ import io
 import json
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from thirdeye.config import Config
@@ -21,6 +21,7 @@ from thirdeye.platforms.cursor.constants import (
     STRIP_KEYS,
     is_cloud_hosting,
 )
+from thirdeye.platforms.cursor.install import should_skip_project_hook
 from thirdeye.platforms.cursor.tracing import bogus_generation_id, format_error_value
 from thirdeye.platforms.provenance import foreign_payload_reason
 from thirdeye.store import Store
@@ -647,11 +648,13 @@ _HANDLERS: dict[str, Callable[[dict[str, Any]], None]] = {
 }
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     event = ""
     try:
         payload = _read_stdin()
         event = _event_name(payload)
+        if should_skip_project_hook(argv, event=event):
+            return 0
         foreign_reason = foreign_payload_reason(payload, _PLATFORM)
         if foreign_reason is not None:
             log_capture_error(
