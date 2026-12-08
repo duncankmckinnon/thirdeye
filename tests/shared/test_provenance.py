@@ -316,14 +316,19 @@ def test_unknown_platform_still_fails_open_with_grok_env():
         "pre_tool_use",
         "post_tool_use",
         "post_tool_use_failure",
+        "permission_denied",
         "notification",
         "subagent_start",
         "subagent_stop",
         "stop",
+        "stop_failure",
+        "stop_cancelled",
         "pre_compact",
+        "post_compact",
     ],
 )
-def test_grok_accepts_native_snake_case_events(event_name: str):
+def test_grok_accepts_native_snake_case_events(event_name: str, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("GROK_HOOK_EVENT", raising=False)
     assert foreign_payload_reason({"hook_event_name": event_name}, "grok", env={}) is None
 
 

@@ -113,7 +113,7 @@ _DEFAULT_SYNC_TIMEOUT_MS = 3000
 # internal key differs from the name their CLI is known by need an entry; any
 # other platform is used verbatim. Deliberately separate from `thirdeye.platform`
 # and from the configured service name, which both stay the internal key.
-_AGENT_NAMES = {"claude": "claude-code", "cursor": "cursor"}
+_AGENT_NAMES = {"claude": "claude-code", "cursor": "cursor", "grok": "grok-build"}
 
 # Where a turn's model hides when the turn records no individual model calls to
 # read it off. A subagent invocation reconstructed from a start/stop hook pair
@@ -128,7 +128,12 @@ _TURN_MODEL_ATTRS = ("cursor.subagent.model", "model")
 # the provider the call itself reported; this is only the fallback. An unlisted
 # platform yields nothing rather than a guess. Mirrors the per-call providers
 # the platform capture modules already hardcode.
-_PROVIDER_NAMES = {"claude": "anthropic", "codex": "openai", "antigravity": "google"}
+_PROVIDER_NAMES = {
+    "claude": "anthropic",
+    "codex": "openai",
+    "antigravity": "google",
+    "grok": "xai",
+}
 
 # Maps a key in an `UsageDict` to the OTel GenAI semantic-convention attribute
 # it becomes. `UsageDict` is `total=False`, so only keys actually present are
@@ -1358,6 +1363,8 @@ def _cost_attributes(attributes: dict[str, Any]) -> dict[str, Any]:
     model or a missing dependency costs the span its cost attribute, never the
     span itself.
     """
+    if attributes.get("operation.cost") is not None:
+        return {}
     model = attributes.get("gen_ai.response.model")
     input_tokens = attributes.get("gen_ai.usage.input_tokens")
     if not model or not isinstance(input_tokens, int):
@@ -1434,6 +1441,11 @@ def _chat_attributes(
     forms keeps the vocabulary and JSON handling in one place.
     """
     attributes, provider = _chat_core_attributes(call_or_attributes)
+    if all(
+        key in call_or_attributes
+        for key in ("input_messages", "output_messages", "provider", "usage")
+    ):
+        attributes = _merge_raw(attributes, call_or_attributes.get("attributes"))
     return _flatten_attrs(
         _merge_raw(
             attributes,

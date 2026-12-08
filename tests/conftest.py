@@ -33,6 +33,7 @@ def _never_touch_real_platform_configs(tmp_path: Path, monkeypatch: pytest.Monke
     for key in [key for key in os.environ if key.startswith("THIRDEYE_")]:
         monkeypatch.delenv(key)
     monkeypatch.delenv("COPILOT_HOME", raising=False)
+    monkeypatch.delenv("GROK_HOME", raising=False)
     monkeypatch.delenv("GROK_HOOK_EVENT", raising=False)
     monkeypatch.delenv("CURSOR_CLOUD", raising=False)
     monkeypatch.delenv("CURSOR_TRACE_HOSTING", raising=False)
@@ -68,6 +69,10 @@ def _never_touch_real_platform_configs(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(
         "thirdeye.platforms.cursor.install.HOOKS_FILE",
         fake_home / ".cursor" / "hooks.json",
+    )
+    monkeypatch.setattr(
+        "thirdeye.platforms.grok.install.HOOKS_FILE",
+        fake_home / ".grok" / "hooks" / "thirdeye.json",
     )
     # Cursor turn recovery reads transcript and chat history separately from
     # hook configuration. Keep every test hermetic unless it deliberately

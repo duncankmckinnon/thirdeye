@@ -22,11 +22,15 @@ _GROK_SNAKE_EVENTS = frozenset(
         "pre_tool_use",
         "post_tool_use",
         "post_tool_use_failure",
+        "permission_denied",
         "notification",
         "subagent_start",
         "subagent_stop",
         "stop",
+        "stop_failure",
+        "stop_cancelled",
         "pre_compact",
+        "post_compact",
     }
 )
 

@@ -19,11 +19,13 @@ _PLATFORM_LABELS = {
     "cursor": "Cursor",
     "copilot": "GitHub Copilot CLI",
     "antigravity": "Antigravity",
+    "grok": "Grok Build",
 }
 
 _SKILL_TARGET_LABELS = {
     skill.CLAUDE_TARGET: "Claude Code",
     skill.CODEX_TARGET: "Codex CLI",
+    skill.GROK_TARGET: "Grok Build",
     skill.DEFAULT_TARGET: "shared agent skills",
 }
 
@@ -106,6 +108,8 @@ def _skill_targets(platforms: list[str]) -> list[Path]:
         targets.append(skill.CODEX_TARGET)
     if "antigravity" in platforms:
         targets.append(skill.antigravity_target())
+    if "grok" in platforms:
+        targets.append(skill.GROK_TARGET)
     if "cursor" in platforms or not targets:
         targets.append(skill.DEFAULT_TARGET)
     return targets

@@ -21,6 +21,7 @@ thirdeye add --codex        # Codex
 thirdeye add --cursor       # Cursor
 thirdeye add --copilot      # GitHub Copilot
 thirdeye add --antigravity  # Google Antigravity (App, IDE, agy CLI)
+thirdeye add --grok         # Grok Build (grok CLI)
 ```
 
 `thirdeye add` is idempotent — running it twice for the same platform leaves
@@ -31,8 +32,11 @@ uses `~/.claude/settings.json`, Codex uses `~/.codex/config.toml`,
 Cursor uses `~/.cursor/hooks.json`
 (covering both the IDE chat and the `cursor-agent` CLI), GitHub Copilot
 uses `$COPILOT_HOME/hooks/thirdeye.json` (default `~/.copilot/hooks/thirdeye.json`),
-and Antigravity installs a local plugin at `~/.gemini/config/plugins/thirdeye/`
-(`plugin.json` + `hooks.json`, covering Antigravity App, IDE, and `agy` CLI).
+Antigravity installs a local plugin at `~/.gemini/config/plugins/thirdeye/`
+(`plugin.json` + `hooks.json`, covering Antigravity App, IDE, and `agy` CLI),
+and Grok Build uses `$GROK_HOME/hooks/thirdeye.json` (default `~/.grok/hooks/thirdeye.json`,
+correlating hook events with `$GROK_HOME/sessions/<encoded-cwd>/<session-id>/updates.jsonl`,
+`summary.json`, and `subagents/<id>/meta.json`).
 
 ### Cursor subagent hooks
 
@@ -62,6 +66,7 @@ thirdeye remove --codex
 thirdeye remove --cursor
 thirdeye remove --copilot
 thirdeye remove --antigravity
+thirdeye remove --grok
 ```
 
 ## GitHub Copilot capture

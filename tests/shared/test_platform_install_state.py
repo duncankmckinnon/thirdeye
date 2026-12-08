@@ -12,6 +12,8 @@ from thirdeye.platforms.codex.constants import HOOKS_JSON_BIN_NAMES
 from thirdeye.platforms.codex.install import CodexPlatform
 from thirdeye.platforms.cursor.constants import TRACED_EVENTS
 from thirdeye.platforms.cursor.install import CursorPlatform
+from thirdeye.platforms.grok.constants import TRACED_EVENTS as GROK_TRACED_EVENTS
+from thirdeye.platforms.grok.install import GrokPlatform
 
 
 def test_claude_requires_every_hook_to_be_installed(tmp_path: Path) -> None:
@@ -89,4 +91,24 @@ def test_antigravity_requires_manifest_and_every_hook(tmp_path: Path) -> None:
 
     platform.install()
     (plugin_dir / "plugin.json").unlink()
+    assert platform.is_installed() is False
+
+
+def test_grok_requires_every_hook_to_be_installed(tmp_path: Path) -> None:
+    hooks_file = tmp_path / ".grok" / "hooks" / "thirdeye.json"
+    platform = GrokPlatform(hooks_file=hooks_file)
+    assert platform.is_installed() is False
+
+    platform.install()
+    assert platform.is_installed() is True
+
+    data = json.loads(hooks_file.read_text(encoding="utf-8"))
+    data["hooks"].pop(GROK_TRACED_EVENTS[0])
+    hooks_file.write_text(json.dumps(data), encoding="utf-8")
+    assert platform.is_installed() is False
+
+    hooks_file.write_text(
+        json.dumps({"hooks": {event: [{"hooks": None}] for event in GROK_TRACED_EVENTS}}),
+        encoding="utf-8",
+    )
     assert platform.is_installed() is False
