@@ -36,7 +36,7 @@ def _fake_resolver(
     )
 
 
-_ALL_PLATFORMS = ("claude", "codex", "cursor", "copilot", "antigravity")
+_ALL_PLATFORMS = ("claude", "codex", "cursor", "copilot", "antigravity", "grok")
 
 
 def test_setup_appears_in_help() -> None:
@@ -113,6 +113,7 @@ def test_setup_installs_only_new_skills(monkeypatch: pytest.MonkeyPatch) -> None
         "cursor": _fake_platform("cursor"),
         "copilot": _fake_platform("copilot"),
         "antigravity": _fake_platform("antigravity"),
+        "grok": _fake_platform("grok"),
     }
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
@@ -141,6 +142,7 @@ def test_setup_offers_to_replace_a_foreign_codex_notifier(
         "cursor": _fake_platform("cursor"),
         "copilot": _fake_platform("copilot"),
         "antigravity": _fake_platform("antigravity"),
+        "grok": _fake_platform("grok"),
     }
 
     def resolve(name: str, **kwargs: object) -> object:
@@ -175,6 +177,7 @@ def test_setup_preserves_foreign_codex_notifier_when_declined(
         "cursor": _fake_platform("cursor"),
         "copilot": _fake_platform("copilot"),
         "antigravity": _fake_platform("antigravity"),
+        "grok": _fake_platform("grok"),
     }
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
@@ -258,6 +261,7 @@ def test_setup_can_enable_an_existing_disabled_logfire_token(
     [
         (["claude"], [Path(".claude/skills")]),
         (["codex"], [Path(".codex/skills")]),
+        (["grok"], [Path(".grok/skills")]),
         (["cursor"], [Path(".agents/skills")]),
         ([], [Path(".agents/skills")]),
         (
@@ -303,3 +307,17 @@ def test_setup_can_install_antigravity_tracing_and_plugin_skills(
     assert "Installed tracing for Antigravity" in result.output
     assert "Antigravity plugin" in result.output
     assert (skill.antigravity_target() / "use-thirdeye").is_symlink()
+
+
+def test_setup_can_install_grok_tracing_and_skills(monkeypatch: pytest.MonkeyPatch) -> None:
+    platforms = {name: _fake_platform(name) for name in _ALL_PLATFORMS}
+    platforms["grok"].display_name = "Grok Build"
+    _fake_resolver(monkeypatch, platforms)
+    monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
+
+    result = CliRunner().invoke(main, ["setup"], input="6\nall\n")
+
+    assert result.exit_code == 0, result.output
+    platforms["grok"].install.assert_called_once()
+    assert "Installed tracing for Grok Build" in result.output
+    assert Path(".grok/skills/use-thirdeye").is_symlink()

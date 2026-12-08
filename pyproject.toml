@@ -75,6 +75,7 @@ thirdeye-codex-session-end = "thirdeye.platforms.codex.hooks_json:session_end"
 thirdeye-cursor-hook = "thirdeye.platforms.cursor.hook:main"
 thirdeye-copilot-hook = "thirdeye.platforms.copilot.hooks:main"
 thirdeye-antigravity-hook = "thirdeye.platforms.antigravity.hooks:main"
+thirdeye-grok-hook = "thirdeye.platforms.grok.hooks:main"
 
 [build-system]
 requires = ["setuptools>=64", "setuptools-scm>=8", "wheel"]

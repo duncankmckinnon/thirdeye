@@ -12,6 +12,7 @@ from thirdeye.platforms.claude.install import ClaudePlatform
 from thirdeye.platforms.codex.install import CodexPlatform
 from thirdeye.platforms.copilot.install import CopilotPlatform
 from thirdeye.platforms.cursor.install import CursorPlatform
+from thirdeye.platforms.grok.install import GrokPlatform
 
 # -- command registration ------------------------------------------------------
 
@@ -76,7 +77,7 @@ def test_add_requires_platform():
 def test_add_requires_platform_lists_all_supported_flags():
     r = CliRunner().invoke(main, ["add"])
     assert r.exit_code != 0
-    for flag in ("--claude", "--codex", "--cursor", "--copilot", "--antigravity"):
+    for flag in ("--claude", "--codex", "--cursor", "--copilot", "--antigravity", "--grok"):
         assert flag in r.output
 
 
@@ -89,7 +90,7 @@ def test_remove_requires_platform():
 def test_remove_requires_platform_lists_all_supported_flags():
     r = CliRunner().invoke(main, ["remove"])
     assert r.exit_code != 0
-    for flag in ("--claude", "--codex", "--cursor", "--copilot", "--antigravity"):
+    for flag in ("--claude", "--codex", "--cursor", "--copilot", "--antigravity", "--grok"):
         assert flag in r.output
 
 
@@ -242,7 +243,7 @@ def test_ingest_still_works(tmp_path: Path):
 
 
 def test_platforms_dict_is_exactly_supported_platforms():
-    assert set(PLATFORMS) == {"claude", "codex", "cursor", "copilot", "antigravity"}
+    assert set(PLATFORMS) == {"claude", "codex", "cursor", "copilot", "antigravity", "grok"}
 
 
 def test_platforms_dict_has_claude():
@@ -410,6 +411,7 @@ def test_list_shows_supported_platforms(monkeypatch):
     assert "cursor" in r.output
     assert "copilot" in r.output
     assert "antigravity" in r.output
+    assert "grok" in r.output
 
 
 # -- install (add --copilot) ---------------------------------------------------
@@ -492,6 +494,31 @@ def test_remove_antigravity_removes_plugin(tmp_path: Path, monkeypatch):
     assert r.exit_code == 0, r.output
     assert "Removed tracing for Antigravity" in r.output
     assert not (plugin_dir / "hooks.json").exists()
+
+
+# -- install (add --grok) ------------------------------------------------------
+
+
+def test_add_grok_writes_hooks(tmp_path: Path, monkeypatch):
+    hooks_file = tmp_path / ".grok" / "hooks" / "thirdeye.json"
+    platform = GrokPlatform(hooks_file=hooks_file)
+    monkeypatch.setitem(PLATFORMS, "grok", lambda: platform)
+    r = CliRunner().invoke(main, ["add", "--grok"])
+    assert r.exit_code == 0, r.output
+    assert hooks_file.is_file()
+    assert "Installed tracing for Grok Build" in r.output
+
+
+def test_remove_grok_removes_hooks(tmp_path: Path, monkeypatch):
+    hooks_file = tmp_path / ".grok" / "hooks" / "thirdeye.json"
+    platform = GrokPlatform(hooks_file=hooks_file)
+    monkeypatch.setitem(PLATFORMS, "grok", lambda: platform)
+    runner = CliRunner()
+    runner.invoke(main, ["add", "--grok"])
+    r = runner.invoke(main, ["remove", "--grok"])
+    assert r.exit_code == 0, r.output
+    assert "Removed tracing for Grok Build" in r.output
+    assert not hooks_file.exists()
 
 
 # -- find_orphaned_hooks -------------------------------------------------------

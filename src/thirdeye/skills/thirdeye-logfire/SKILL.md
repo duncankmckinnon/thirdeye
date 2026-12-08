@@ -1,6 +1,6 @@
 ---
 name: thirdeye-logfire
-description: Set up, verify, disable, or troubleshoot thirdeye's live Pydantic Logfire export and Logfire MCP access for Claude Code, Codex, Cursor, or Antigravity. Use for thirdeye Logfire tokens, missing spans, export status, MCP connection, and integration diagnostics; do not use for instrumenting unrelated applications directly with the Logfire SDK.
+description: Set up, verify, disable, or troubleshoot thirdeye's live Pydantic Logfire export and Logfire MCP access for Claude Code, Codex, Cursor, Antigravity, or Grok Build (grok CLI). Use for thirdeye Logfire tokens, missing spans, export status, MCP connection, Cursor Cloud / remote VM installs, and integration diagnostics; do not use for instrumenting unrelated applications directly with the Logfire SDK.
 ---
 
 # Set up thirdeye Logfire export
@@ -113,6 +113,12 @@ a different timestamp or with distinct IDs remains separate spans.
 
 Only newly captured turns receive this interaction export. Existing Logfire
 traces are not retroactively updated or backfilled.
+
+## Grok Build (`grok` CLI), Cursor Cloud, and Persistent Linux VMs
+
+- **Grok Build (`grok` CLI)**: Register hooks with `thirdeye add --grok` (writes `$GROK_HOME/hooks/thirdeye.json`, defaulting to `~/.grok/hooks/thirdeye.json`). Turns export under agent name `grok-build` (provider inferred per model: `xai`, `anthropic`, `google`, or `openai`), carry trusted `costUsdTicks / 1e10` as `operation.cost` and `thirdeye.cost_usd`, and keep hook stdout completely empty.
+- **Cursor Cloud**: Run `thirdeye cursor cloud init` (with `--with-environment` to install `thrdi` in the container) to scaffold project-scoped `.cursor/` hooks, and configure `THIRDEYE_LOGFIRE_TOKEN` and `THIRDEYE_OTEL_SYNC=1` (plus `THIRDEYE_CURSOR_CLOUD=1`) as Cloud Agent Runtime Secrets so headless containers export and flush spans before exit; verify `thirdeye logfire status` inside the target environment.
+- **Persistent Grok Bot Linux VM**: Install `thrdi` persistently for the bot service user (e.g., `pipx install thrdi` or `uv tool install thrdi` on `PATH`), run `thirdeye add --grok` against the bot's `GROK_HOME` (default `~/.grok`), and supply a Logfire write token via `THIRDEYE_LOGFIRE_TOKEN` (with `THIRDEYE_OTEL_SYNC=1` for short-lived hook runs) or `<thirdeye_home>/config.yaml` (`THIRDEYE_HOME` or `~/.thirdeye`) so headless runs export without browser OAuth.
 
 ## Troubleshoot missing spans
 

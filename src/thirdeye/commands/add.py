@@ -12,6 +12,7 @@ from thirdeye.platforms.claude.install import ClaudePlatform
 from thirdeye.platforms.codex.install import CodexPlatform
 from thirdeye.platforms.copilot.install import CopilotPlatform
 from thirdeye.platforms.cursor.install import CursorPlatform
+from thirdeye.platforms.grok.install import GrokPlatform
 
 PLATFORMS: dict[str, type[Platform]] = {
     "claude": ClaudePlatform,
@@ -19,6 +20,7 @@ PLATFORMS: dict[str, type[Platform]] = {
     "cursor": CursorPlatform,
     "copilot": CopilotPlatform,
     "antigravity": AntigravityPlatform,
+    "grok": GrokPlatform,
 }
 
 # Config files that may still reference console scripts for platforms this
@@ -29,6 +31,7 @@ ORPHAN_CONFIG_PATHS: tuple[Path, ...] = (Path.home() / ".gemini" / "settings.jso
 
 
 def _platform_options(fn):
+    fn = click.option("--grok", "platform_flag", flag_value="grok", help="Grok Build.")(fn)
     fn = click.option(
         "--antigravity", "platform_flag", flag_value="antigravity", help="Google Antigravity."
     )(fn)

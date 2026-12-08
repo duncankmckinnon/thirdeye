@@ -142,6 +142,18 @@ def test_install_unknown_only_errors(tmp_path: Path) -> None:
     assert "unknown skill" in result.output
 
 
+def test_install_claude_codex_and_grok(
+    fake_skill: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = _run(fake_skill, ["--grok"])
+    assert result.exit_code == 0
+    assert (
+        _install_state_for(fake_skill, tmp_path / ".grok" / "skills" / "use-thirdeye")
+        == "installed"
+    )
+
+
 def test_install_claude_and_codex_together(
     fake_skill: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

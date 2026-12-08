@@ -15,6 +15,7 @@ def skills_group() -> None:
 DEFAULT_TARGET = Path(".agents/skills")
 CLAUDE_TARGET = Path(".claude/skills")
 CODEX_TARGET = Path(".codex/skills")
+GROK_TARGET = Path(".grok/skills")
 
 
 def antigravity_target() -> Path:
@@ -119,6 +120,7 @@ def _install_state(name: str, dest: Path) -> str:
 )
 @click.option("--claude", is_flag=True, help="Install into .claude/skills.")
 @click.option("--codex", is_flag=True, help="Install into .codex/skills.")
+@click.option("--grok", is_flag=True, help="Install into .grok/skills.")
 @click.option(
     "--only",
     "only",
@@ -130,24 +132,28 @@ def add(
     custom_path: Path | None,
     claude: bool,
     codex: bool,
+    grok: bool,
     only: tuple[str, ...],
     force: bool,
 ) -> None:
     """Symlink bundled thirdeye skills into one or more agent skill folders.
 
-    With no target option, installs into `.agents/skills`. `--claude` and
-    `--codex` may be combined. Use `-p/--path` for one custom skills folder.
+    With no target option, installs into `.agents/skills`. `--claude`,
+    `--codex`, and `--grok` may be combined. Use `-p/--path` for one custom
+    skills folder.
     """
-    if custom_path is not None and (claude or codex):
-        raise click.UsageError("-p/--path cannot be combined with --claude or --codex")
+    if custom_path is not None and (claude or codex or grok):
+        raise click.UsageError("-p/--path cannot be combined with --claude, --codex, or --grok")
     if custom_path is not None:
         targets = [custom_path]
-    elif claude or codex:
+    elif claude or codex or grok:
         targets = []
         if claude:
             targets.append(CLAUDE_TARGET)
         if codex:
             targets.append(CODEX_TARGET)
+        if grok:
+            targets.append(GROK_TARGET)
     else:
         targets = [DEFAULT_TARGET]
 
