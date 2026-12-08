@@ -1141,6 +1141,82 @@ class TestExportSpansBatch:
         assert "operation.cost" not in attributes
         assert attributes["gen_ai.usage.input_tokens"] == 10
 
+    @pytest.mark.parametrize(
+        ("provider", "model", "expected_base_model", "expected_base_provider"),
+        [
+            ("google", "gemini-4-neon-high", "gemini-4-neon", "google"),
+            ("google", "gemini-4-neon-xhigh", "gemini-4-neon", "google"),
+            ("google", "gemini-4-hydrogen-high", "gemini-4-hydrogen", "google"),
+            ("google", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen", "google"),
+            ("google", "gemini-4-carbon-high", "gemini-4-carbon", "google"),
+            ("google", "gemini-4-argon-high", "gemini-4-argon", "google"),
+            ("google", "gemini-3.1-pro-high", "gemini-3.1-pro-preview", "google"),
+            ("google", "gemini-3-pro-high", "gemini-3-pro-preview", "google"),
+            ("google", "gemini-3-flash", "gemini-3-flash-preview", "google"),
+            ("google", "gpt-oss-120b-medium", "gpt-oss-120b", None),
+        ],
+    )
+    def test_chat_attributes_price_effort_and_preview_variants_preserving_raw_model(
+        self,
+        tmp_path: Path,
+        enabled_config: Config,
+        wired_instance,
+        exporter,
+        provider: str,
+        model: str,
+        expected_base_model: str,
+        expected_base_provider: str | None,
+    ):
+        genai_prices = pytest.importorskip("genai_prices")
+        from genai_prices.types import Usage
+
+        usage_dict = {
+            "input_tokens": 20000,
+            "output_tokens": 1000,
+            "cache_read_input_tokens": 15000,
+        }
+        call = _llm_call(provider=provider, model=model, usage=usage_dict)
+        attributes = otel_export._chat_attributes(
+            call, session_id="s1", platform="antigravity", cwd="/proj"
+        )
+
+        expected = genai_prices.calc_price(
+            Usage(input_tokens=20000, output_tokens=1000, cache_read_tokens=15000),
+            model_ref=expected_base_model,
+            provider_id=expected_base_provider,
+        )
+        assert attributes["gen_ai.request.model"] == model
+        assert attributes["gen_ai.response.model"] == model
+        assert attributes["operation.cost"] == pytest.approx(float(expected.total_price))
+
+    @pytest.mark.parametrize(
+        ("provider", "model"),
+        [
+            ("anthropic", "claude-opus-4-8-fast"),
+            (None, "mistral-medium"),
+        ],
+    )
+    def test_chat_attributes_price_exact_cataloged_suffix_models_verbatim(
+        self, tmp_path: Path, enabled_config: Config, wired_instance, exporter, provider, model
+    ):
+        genai_prices = pytest.importorskip("genai_prices")
+        from genai_prices.types import Usage
+
+        call = _llm_call(
+            provider=provider or "google",
+            model=model,
+            usage={"input_tokens": 10000, "output_tokens": 500},
+        )
+        attributes = otel_export._chat_attributes(
+            call, session_id="s1", platform="antigravity", cwd="/proj"
+        )
+        expected = genai_prices.calc_price(
+            Usage(input_tokens=10000, output_tokens=500),
+            model_ref=model,
+            provider_id=provider,
+        )
+        assert attributes["operation.cost"] == pytest.approx(float(expected.total_price))
+
     def test_chat_attribute_keys_match_completed_turn_export(
         self, tmp_path: Path, enabled_config: Config, wired_instance, exporter
     ):

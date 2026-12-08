@@ -1345,6 +1345,51 @@ def _identity_attributes(
     return attributes
 
 
+_PRICING_EFFORT_SUFFIXES: tuple[str, ...] = (
+    "-minimal",
+    "-low",
+    "-medium",
+    "-high",
+    "-xhigh",
+    "-max",
+    "-thinking",
+    ":thinking",
+)
+
+
+def _pricing_model_candidates(model: str) -> list[str]:
+    """Return ordered ``genai-prices`` lookup candidates without altering span attributes.
+
+    Always tries the exact model name first so cataloged models like
+    ``mistral-medium``, ``kimi-k2-thinking``, or ``claude-opus-4.8-fast`` match
+    verbatim. Only falls back to stripping reasoning-effort qualifiers (never
+    ``-fast``, which is a distinct pricing tier) and checking ``-preview``
+    equivalents (e.g. ``gemini-3.1-pro`` -> ``gemini-3.1-pro-preview``).
+    """
+    base = model.strip()
+    if not base:
+        return []
+    candidates: list[str] = [base]
+    current = base
+    while True:
+        lowered = current.lower()
+        stripped: str | None = None
+        for suffix in _PRICING_EFFORT_SUFFIXES:
+            if lowered.endswith(suffix) and len(current) > len(suffix):
+                stripped = current[: -len(suffix)]
+                break
+        if stripped is None or stripped in candidates:
+            break
+        candidates.append(stripped)
+        current = stripped
+    for candidate in list(candidates):
+        if not candidate.lower().endswith("-preview"):
+            preview = f"{candidate}-preview"
+            if preview not in candidates:
+                candidates.append(preview)
+    return candidates
+
+
 def _cost_attributes(attributes: dict[str, Any]) -> dict[str, Any]:
     """Price a chat span's token usage into `operation.cost`, or `{}`.
 
@@ -1369,6 +1414,9 @@ def _cost_attributes(attributes: dict[str, Any]) -> dict[str, Any]:
     input_tokens = attributes.get("gen_ai.usage.input_tokens")
     if not model or not isinstance(input_tokens, int):
         return {}
+    candidates = _pricing_model_candidates(str(model))
+    if not candidates:
+        return {}
     try:
         from genai_prices import calc_price
         from genai_prices.types import Usage
@@ -1379,12 +1427,20 @@ def _cost_attributes(attributes: dict[str, Any]) -> dict[str, Any]:
             cache_read_tokens=attributes.get("gen_ai.usage.cache_read.input_tokens"),
             cache_write_tokens=attributes.get("gen_ai.usage.cache_creation.input_tokens"),
         )
-        price = calc_price(
-            usage,
-            model_ref=str(model),
-            provider_id=attributes.get("gen_ai.provider.name"),
-        )
-        return {"operation.cost": float(price.total_price)}
+        provider = attributes.get("gen_ai.provider.name")
+        providers_to_try = (provider, None) if provider else (None,)
+        for provider_id in providers_to_try:
+            for candidate in candidates:
+                try:
+                    price = calc_price(
+                        usage,
+                        model_ref=candidate,
+                        provider_id=provider_id,
+                    )
+                    return {"operation.cost": float(price.total_price)}
+                except LookupError:
+                    continue
+        return {}
     except Exception:
         return {}
 
@@ -1446,20 +1502,18 @@ def _chat_attributes(
         for key in ("input_messages", "output_messages", "provider", "usage")
     ):
         attributes = _merge_raw(attributes, call_or_attributes.get("attributes"))
-    return _flatten_attrs(
-        _merge_raw(
-            attributes,
-            _identity_attributes(
-                session_id=session_id,
-                platform=platform,
-                cwd=cwd,
-                turn_id=turn_id,
-                turn_span_id=turn_span_id,
-                provider=provider,
-            ),
-            _cost_attributes(attributes),
-        )
+    merged = _merge_raw(
+        attributes,
+        _identity_attributes(
+            session_id=session_id,
+            platform=platform,
+            cwd=cwd,
+            turn_id=turn_id,
+            turn_span_id=turn_span_id,
+            provider=provider,
+        ),
     )
+    return _flatten_attrs(_merge_raw(merged, _cost_attributes(merged)))
 
 
 def _has_copilot_native_billing(attributes: dict[str, Any]) -> bool:

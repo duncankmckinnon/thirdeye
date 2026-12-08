@@ -121,3 +121,34 @@ def test_capture_usage_missing_transcript_fails_open(tmp_path: Path) -> None:
     errlog = usage_log_path(home)
     assert errlog.is_file()
     assert "open_source" in errlog.read_text(encoding="utf-8")
+
+
+def test_capture_usage_strips_reasoning_effort_from_response_model(tmp_path: Path) -> None:
+    home = tmp_path / "thirdeye"
+    tx = tmp_path / "transcript_full.jsonl"
+    tx.write_text(
+        json.dumps(
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-07T22:24:43Z",
+                "model": "gemini-4-neon-xhigh",
+                "input_tokens": 500,
+                "cache_read_tokens": 1500,
+                "output_tokens": 100,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    written = capture_usage_antigravity(
+        thirdeye_home=home,
+        session_id="conv-effort-usage",
+        transcript_path=str(tx),
+        triggering_seq=1,
+    )
+    assert written == 1
+    rows = list(iter_calls(session_dir(home, "antigravity", "conv-effort-usage")))
+    assert len(rows) == 1
+    assert rows[0].response_model == "gemini-4-neon"

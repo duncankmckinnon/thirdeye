@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any
@@ -17,6 +17,7 @@ from thirdeye.platforms.antigravity.subagents import (
 )
 from thirdeye.platforms.antigravity.transcript import (
     COMPACTION_STEP_TYPES,
+    REASONING_EFFORT_ATTR,
     decode_tool_args,
     extract_compaction_steps,
     extract_user_request,
@@ -25,6 +26,7 @@ from thirdeye.platforms.antigravity.transcript import (
     parse_iso,
     read_transcript_steps,
     slice_turn_steps,
+    split_model_reasoning_effort,
 )
 from thirdeye.platforms.antigravity.usage import PROVIDER_NAME
 from thirdeye.platforms.hook_fields import hook_span_attributes
@@ -322,6 +324,16 @@ def _build_tool_span(
     return span, tool_call_id, result_body, perm
 
 
+def _turn_reasoning_effort(calls: list[LlmCallSpanDict]) -> str | None:
+    """Return the dominant reasoning effort across ``calls`` (ties go to earliest)."""
+    efforts: list[str] = []
+    for call in calls:
+        effort = (call.get("attributes") or {}).get(REASONING_EFFORT_ATTR)
+        if isinstance(effort, str) and effort:
+            efforts.append(effort)
+    return Counter(efforts).most_common(1)[0][0] if efforts else None
+
+
 def extract_llm_calls(
     steps: list[dict[str, Any]],
     *,
@@ -428,7 +440,7 @@ def extract_turn_details(
             if step_index is not None
             else f"{session_id}:call:{len(calls)}"
         )
-        model = str(step.get("model") or "")
+        model, reasoning_effort = split_model_reasoning_effort(str(step.get("model") or ""))
         raw_tool_calls = step.get("tool_calls")
         tool_call_list = (
             [tc for tc in raw_tool_calls if isinstance(tc, dict)]
@@ -530,6 +542,8 @@ def extract_turn_details(
             "usage": _build_usage_dict(step),
             "tool_calls": tool_spans,
         }
+        if reasoning_effort is not None:
+            call["attributes"] = {REASONING_EFFORT_ATTR: reasoning_effort}
         calls.append(call)
 
         if next_tool_responses:
@@ -591,6 +605,9 @@ def _reconstruct_child_turn_from_transcript(
         attrs["thirdeye.subagent.type"] = subagent_type
     if subagent_role:
         attrs["thirdeye.subagent.role"] = subagent_role
+    child_effort = _turn_reasoning_effort(calls)
+    if child_effort is not None:
+        attrs[REASONING_EFFORT_ATTR] = child_effort
 
     nested_subagents = (
         _collect_fallback_subagents(
@@ -749,6 +766,15 @@ def build_turn(
             remaining_calls.append(call)
 
     attributes = dict(extra_attributes or {})
+    raw_attr_model = attributes.get("model")
+    if isinstance(raw_attr_model, str) and raw_attr_model.strip():
+        base_attr_model, attr_effort = split_model_reasoning_effort(raw_attr_model)
+        attributes["model"] = base_attr_model
+        if attr_effort is not None and REASONING_EFFORT_ATTR not in attributes:
+            attributes[REASONING_EFFORT_ATTR] = attr_effort
+    turn_effort = _turn_reasoning_effort(all_llm_calls)
+    if turn_effort is not None:
+        attributes[REASONING_EFFORT_ATTR] = turn_effort
     compactions = extract_compaction_steps(steps)
     if compactions:
         attributes["antigravity.compacted"] = True

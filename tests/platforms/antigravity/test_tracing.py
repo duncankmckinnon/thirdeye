@@ -31,6 +31,37 @@ def test_termination_to_status(reason: str, error: str | None, expected: str) ->
     assert termination_to_status(reason, error) == expected
 
 
+@pytest.mark.parametrize(
+    ("raw_model", "expected_model", "expected_effort"),
+    [
+        ("gemini-4-neon-high", "gemini-4-neon", "high"),
+        ("gemini-4-neon-xhigh", "gemini-4-neon", "xhigh"),
+        ("gemini-4-hydrogen-high", "gemini-4-hydrogen", "high"),
+        ("gemini-4-carbon-high", "gemini-4-carbon", "high"),
+        ("gemini-3.1-pro-low", "gemini-3.1-pro", "low"),
+        ("gemini-3-flash-minimal", "gemini-3-flash", "minimal"),
+        ("gpt-oss-120b-medium", "gpt-oss-120b", "medium"),
+        ("claude-opus-4-6-thinking-high", "claude-opus-4-6-thinking", "high"),
+        ("GEMINI-4-NEON-HIGH", "GEMINI-4-NEON", "high"),
+        ("claude-opus-4-6-thinking", "claude-opus-4-6-thinking", None),
+        ("claude-opus-4-8-fast", "claude-opus-4-8-fast", None),
+        ("gemini-2.5-pro", "gemini-2.5-pro", None),
+        ("mistral-medium", "mistral-medium", None),
+        ("mistralai/mistral-medium", "mistralai/mistral-medium", None),
+        ("qwen3-max", "qwen3-max", None),
+        ("sakana/fugu-max", "sakana/fugu-max", None),
+        ("-high", "-high", None),
+        ("", "", None),
+    ],
+)
+def test_split_model_reasoning_effort(
+    raw_model: str, expected_model: str, expected_effort: str | None
+) -> None:
+    from thirdeye.platforms.antigravity.transcript import split_model_reasoning_effort
+
+    assert split_model_reasoning_effort(raw_model) == (expected_model, expected_effort)
+
+
 def test_build_turn_joins_parallel_tools_errors_and_messages(tmp_path: Path) -> None:
     cfg = Config.load()
     store = Store(cfg)
@@ -351,6 +382,269 @@ def test_build_turn_exports_otel_spans_with_google_provider_and_cost(
     assert attrs["gen_ai.usage.cache_read.input_tokens"] == 1500
     assert attrs["gen_ai.usage.output_tokens"] == 100
     assert attrs["operation.cost"] > 0
+
+
+def test_build_turn_and_live_chat_price_effort_suffixed_antigravity_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logfire = pytest.importorskip("logfire")
+    genai_prices = pytest.importorskip("genai_prices")
+    from genai_prices.types import Usage
+    from logfire.testing import TestExporter
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+
+    from thirdeye import otel_export
+    from thirdeye.config import LogfireSettings
+
+    exporter = TestExporter()
+    otel_export._state["attempted"] = False
+    otel_export._state["instance"] = None
+    otel_export._state["id_generator"] = None
+    instance = logfire.configure(
+        send_to_logfire=False,
+        console=False,
+        additional_span_processors=[SimpleSpanProcessor(exporter)],
+        advanced=logfire.AdvancedOptions(id_generator=otel_export._id_generator()),
+    )
+    monkeypatch.setattr(otel_export, "_get_instance", lambda config, platform: instance)
+
+    cfg = Config(root=tmp_path / "te", logfire=LogfireSettings(enabled=True, token="fake"))
+    store = Store(cfg)
+    sid = "conv-effort-otel"
+    cwd = str(tmp_path)
+    turn_seq = store.append_event(
+        session_id=sid, platform="antigravity", cwd=cwd, t="user_message", data={"prompt": "hi"}
+    )
+    assert turn_seq is not None
+    stop_seq = store.append_event(
+        session_id=sid, platform="antigravity", cwd=cwd, t="assistant_message", data={}
+    )
+    assert stop_seq is not None
+
+    full = tmp_path / "transcript_full.jsonl"
+    full.write_text(
+        "\n".join(
+            json.dumps(s)
+            for s in [
+                {
+                    "step_index": 0,
+                    "type": "USER_INPUT",
+                    "created_at": "2026-12-07T22:24:42Z",
+                    "content": "<USER_REQUEST>\nhi\n</USER_REQUEST>",
+                },
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-07T22:24:43Z",
+                    "model": "gemini-4-neon-high",
+                    "input_tokens": 500,
+                    "cache_read_tokens": 1500,
+                    "output_tokens": 100,
+                    "content": "hello!",
+                },
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    sd = session_dir(cfg.root, "antigravity", sid)
+    turn = build_turn(
+        session_dir_=sd,
+        session_id=sid,
+        turn_seq=turn_seq,
+        stop_seq=stop_seq,
+        start_ts="2026-12-07T22:24:42.000Z",
+        end_ts="2026-12-07T22:24:44.000Z",
+        prompt="hi",
+        transcript_path=str(tmp_path / "transcript.jsonl"),
+        transcript_offset=0,
+        transcript_source="transcript_full.jsonl",
+    )
+
+    expected = genai_prices.calc_price(
+        Usage(input_tokens=2000, output_tokens=100, cache_read_tokens=1500),
+        model_ref="gemini-4-neon",
+        provider_id="google",
+    )
+    expected_cost = float(expected.total_price)
+    assert expected_cost > 0
+
+    assert turn["llm_calls"][0]["model"] == "gemini-4-neon"
+    assert turn["llm_calls"][0]["attributes"]["thirdeye.reasoning_effort"] == "high"
+    assert turn["attributes"]["thirdeye.reasoning_effort"] == "high"
+
+    live_attrs = otel_export._chat_attributes(
+        turn["llm_calls"][0],
+        session_id=sid,
+        platform="antigravity",
+        cwd=cwd,
+        turn_id=turn_seq,
+        turn_span_id=turn["turn_span_id"],
+    )
+    assert live_attrs["gen_ai.request.model"] == "gemini-4-neon"
+    assert live_attrs["gen_ai.response.model"] == "gemini-4-neon"
+    assert live_attrs["thirdeye.reasoning_effort"] == "high"
+    assert live_attrs["operation.cost"] == pytest.approx(expected_cost)
+
+    try:
+        otel_export._export_turn_inner(
+            config=cfg,
+            session_dir_=sd,
+            session_id=sid,
+            platform="antigravity",
+            cwd=cwd,
+            turn=turn,
+        )
+    finally:
+        otel_export._state["attempted"] = False
+        otel_export._state["instance"] = None
+        otel_export._state["id_generator"] = None
+
+    chat_spans = [
+        s
+        for s in exporter.exported_spans
+        if s.attributes.get("gen_ai.operation.name") == "chat"
+        and s.attributes.get("logfire.span_type") != "pending_span"
+    ]
+    assert len(chat_spans) == 1
+    assert chat_spans[0].name == "chat gemini-4-neon"
+    attrs = chat_spans[0].attributes
+    assert attrs["gen_ai.provider.name"] == "google"
+    assert attrs["gen_ai.request.model"] == "gemini-4-neon"
+    assert attrs["gen_ai.response.model"] == "gemini-4-neon"
+    assert attrs["thirdeye.reasoning_effort"] == "high"
+    assert attrs["gen_ai.usage.input_tokens"] == 2000
+    assert attrs["gen_ai.usage.cache_read.input_tokens"] == 1500
+    assert attrs["gen_ai.usage.output_tokens"] == 100
+    assert attrs["operation.cost"] == pytest.approx(expected_cost)
+
+    invoke_spans = [
+        s
+        for s in exporter.exported_spans
+        if s.attributes.get("gen_ai.operation.name") == "invoke_agent"
+        and s.attributes.get("logfire.span_type") != "pending_span"
+    ]
+    assert len(invoke_spans) == 1
+    assert invoke_spans[0].attributes["gen_ai.agent.name"] == "antigravity[gemini-4-neon]"
+    assert invoke_spans[0].attributes["thirdeye.reasoning_effort"] == "high"
+
+
+def test_build_turn_dominant_reasoning_effort_and_fallback_subagent(tmp_path: Path) -> None:
+    cfg = Config.load()
+    store = Store(cfg)
+    sid = "conv-multi-effort"
+    cwd = str(tmp_path)
+    turn_seq = store.append_event(
+        session_id=sid, platform="antigravity", cwd=cwd, t="user_message", data={"prompt": "hi"}
+    )
+    assert turn_seq is not None
+    stop_seq = store.append_event(
+        session_id=sid, platform="antigravity", cwd=cwd, t="assistant_message", data={}
+    )
+    assert stop_seq is not None
+
+    parent_tx_dir = tmp_path / "brain" / sid / ".system_generated" / "logs"
+    parent_tx_dir.mkdir(parents=True)
+    parent_full = parent_tx_dir / "transcript_full.jsonl"
+    child_sid = "11111111-2222-3333-4444-555555555555"
+    child_tx_dir = tmp_path / "brain" / child_sid / ".system_generated" / "logs"
+    child_tx_dir.mkdir(parents=True)
+    (child_tx_dir / "transcript_full.jsonl").write_text(
+        "\n".join(
+            json.dumps(s)
+            for s in [
+                {
+                    "step_index": 0,
+                    "type": "USER_INPUT",
+                    "created_at": "2026-12-07T22:24:43Z",
+                    "content": "subtask",
+                },
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-07T22:24:44Z",
+                    "model": "gemini-4-hydrogen-medium",
+                    "input_tokens": 200,
+                    "output_tokens": 20,
+                    "content": "sub-done",
+                },
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    parent_full.write_text(
+        "\n".join(
+            json.dumps(s)
+            for s in [
+                {
+                    "step_index": 0,
+                    "type": "USER_INPUT",
+                    "created_at": "2026-12-07T22:24:42Z",
+                    "content": "<USER_REQUEST>\nhi\n</USER_REQUEST>",
+                },
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-07T22:24:43Z",
+                    "model": "gemini-4-neon-xhigh",
+                    "input_tokens": 100,
+                    "output_tokens": 10,
+                    "tool_calls": [
+                        {
+                            "name": "invoke_subagent",
+                            "args": {"Role": "Helper", "TypeName": "research"},
+                        }
+                    ],
+                },
+                {
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "created_at": "2026-12-07T22:24:45Z",
+                    "content": f"Subagent conversationId={child_sid}",
+                },
+                {
+                    "step_index": 3,
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-07T22:24:46Z",
+                    "model": "gemini-4-neon-low",
+                    "input_tokens": 100,
+                    "output_tokens": 10,
+                    "content": "done",
+                },
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    sd = session_dir(cfg.root, "antigravity", sid)
+    turn = build_turn(
+        session_dir_=sd,
+        session_id=sid,
+        turn_seq=turn_seq,
+        stop_seq=stop_seq,
+        start_ts="2026-12-07T22:24:42.000Z",
+        end_ts="2026-12-07T22:24:47.000Z",
+        prompt="hi",
+        transcript_path=str(parent_tx_dir / "transcript.jsonl"),
+        transcript_offset=0,
+        transcript_source="transcript_full.jsonl",
+        thirdeye_home=cfg.root,
+    )
+
+    # Even 1-vs-1 tie picks the earliest call's effort ("xhigh").
+    assert turn["attributes"]["thirdeye.reasoning_effort"] == "xhigh"
+    assert [c["attributes"]["thirdeye.reasoning_effort"] for c in turn["llm_calls"]] == [
+        "xhigh",
+        "low",
+    ]
+    assert len(turn["subagents"]) == 1
+    assert turn["subagents"][0]["attributes"]["thirdeye.reasoning_effort"] == "medium"
+    assert turn["subagents"][0]["llm_calls"][0]["model"] == "gemini-4-hydrogen"
 
 
 def test_build_turn_clamps_chat_bounds_and_extends_final_response(tmp_path: Path) -> None:

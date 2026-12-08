@@ -265,3 +265,48 @@ def find_step_by_index(
 def extract_compaction_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Return compaction / checkpoint steps from a sequence of transcript steps."""
     return [step for step in steps if str(step.get("type") or "").upper() in COMPACTION_STEP_TYPES]
+
+
+REASONING_EFFORT_ATTR = "thirdeye.reasoning_effort"
+_REASONING_EFFORT_LEVELS: tuple[str, ...] = (
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)
+_UNSPLIT_MODEL_PREFIXES: tuple[str, ...] = (
+    "mistral-",
+    "magistral-",
+    "qwen",
+    "fugu-",
+)
+
+
+def split_model_reasoning_effort(model: str) -> tuple[str, str | None]:
+    """Split a trailing Antigravity reasoning-effort suffix from ``model``.
+
+    Examples:
+    - ``"gemini-4-neon-high"`` -> ``("gemini-4-neon", "high")``
+    - ``"gemini-4-hydrogen-xhigh"`` -> ``("gemini-4-hydrogen", "xhigh")``
+    - ``"gemini-3.1-pro-low"`` -> ``("gemini-3.1-pro", "low")``
+    - ``"gpt-oss-120b-medium"`` -> ``("gpt-oss-120b", "medium")``
+    - ``"claude-opus-4-6-thinking-high"`` -> ``("claude-opus-4-6-thinking", "high")``
+    - ``"claude-opus-4-6-thinking"`` -> ``("claude-opus-4-6-thinking", None)``
+    - ``"claude-opus-4-8-fast"`` -> ``("claude-opus-4-8-fast", None)``
+    - ``"mistral-medium"`` / ``"qwen3-max"`` -> unchanged ``(model, None)``
+    """
+    cleaned = model.strip()
+    if not cleaned:
+        return "", None
+    tail = cleaned.lower().rsplit("/", 1)[-1]
+    if tail.startswith(_UNSPLIT_MODEL_PREFIXES):
+        return cleaned, None
+    head, sep, suffix = cleaned.rpartition("-")
+    if not sep or not head:
+        return cleaned, None
+    lowered_suffix = suffix.lower()
+    if lowered_suffix in _REASONING_EFFORT_LEVELS:
+        return head, lowered_suffix
+    return cleaned, None
