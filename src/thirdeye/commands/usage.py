@@ -456,16 +456,24 @@ def _run_reset(root: Path, *, yes: bool) -> None:
     `--yes` the command refuses and exits non-zero, deleting nothing.
     """
     sidecar_files: list[Path] = []
+    lock_files: list[Path] = []
     sessions_affected: set[Path] = set()
     for _platform, _sid, sd in _iter_session_dirs(root):
         jsonl = usage_jsonl_path(sd)
         state = usage_state_path(sd)
+        admin_state = sd / "cursor-admin-usage-state.json"
+        admin_lock = sd / "cursor-admin-usage-state.lock"
         if jsonl.exists():
             sidecar_files.append(jsonl)
             sessions_affected.add(sd)
         if state.exists():
             sidecar_files.append(state)
             sessions_affected.add(sd)
+        if admin_state.exists():
+            sidecar_files.append(admin_state)
+            sessions_affected.add(sd)
+        if admin_lock.exists():
+            lock_files.append(admin_lock)
 
     db = usage_db_path(root)
     db_rows = 0
@@ -488,7 +496,7 @@ def _run_reset(root: Path, *, yes: bool) -> None:
     if not yes:
         raise click.ClickException("refusing to delete without --yes; nothing was removed.")
 
-    for f in sidecar_files:
+    for f in (*sidecar_files, *lock_files):
         try:
             f.unlink()
         except FileNotFoundError:

@@ -9,6 +9,10 @@ import click
 
 from thirdeye.config import Config
 from thirdeye.platforms.cursor import install as cursor_install
+from thirdeye.platforms.cursor.cloud.admin_usage import (
+    AdminUsageAPIError,
+    sync_usage_window,
+)
 from thirdeye.platforms.cursor.cloud.client import CursorCloudApiError
 from thirdeye.platforms.cursor.cloud.config import load_cursor_cloud_config, redact_secret_status
 from thirdeye.platforms.cursor.cloud.state import count_synced_cloud_sessions, read_sync_state
@@ -46,11 +50,18 @@ def _validate_interval(_ctx: click.Context, _param: click.Parameter, value: floa
     default=False,
     help="Persist events locally without exporting turns to Logfire.",
 )
+@click.option(
+    "--no-usage",
+    is_flag=True,
+    default=False,
+    help="Skip automatic Cursor Admin API usage reconciliation during sync.",
+)
 def sync_cmd(
     agent_id: str | None,
     since: str | None,
     limit: int,
     no_export: bool,
+    no_usage: bool,
 ) -> None:
     config = Config.load()
     try:
@@ -60,6 +71,7 @@ def sync_cmd(
             since=since,
             limit=limit,
             export=not no_export,
+            include_usage=not no_usage,
         )
     except (ValueError, CursorCloudApiError) as exc:
         raise click.ClickException(str(exc)) from exc
@@ -91,10 +103,17 @@ def sync_cmd(
     default=False,
     help="Persist events locally without exporting turns to Logfire.",
 )
+@click.option(
+    "--no-usage",
+    is_flag=True,
+    default=False,
+    help="Skip automatic Cursor Admin API usage reconciliation during watch.",
+)
 def watch_cmd(
     interval: float,
     agent_id: str | None,
     no_export: bool,
+    no_usage: bool,
 ) -> None:
     config = Config.load()
     click.echo(f"Watching Cursor Cloud agents every {interval}s. Ctrl-C to stop.")
@@ -104,6 +123,7 @@ def watch_cmd(
             interval=interval,
             agent_id=agent_id,
             export=not no_export,
+            include_usage=not no_usage,
         )
     except KeyboardInterrupt:
         pass
@@ -148,3 +168,65 @@ def status_cmd() -> None:
     click.echo(f"Synced cloud sessions: {synced_sessions}")
     click.echo(f"Last sync: {sync_state['last_sync_ts'] or 'none'}")
     click.echo(f"High-water timestamp: {sync_state['high_water_ts'] or 'none'}")
+
+
+@click.command(
+    name="sync-usage",
+    help="Pull Cursor Team/Enterprise Admin API usage events into local sessions and Logfire.",
+)
+@click.option(
+    "--since",
+    default=None,
+    help="Start timestamp (ISO-8601) for filtering Admin usage events.",
+)
+@click.option(
+    "--until",
+    default=None,
+    help="End timestamp (ISO-8601) for filtering Admin usage events.",
+)
+@click.option(
+    "--agent-id",
+    default=None,
+    help="Filter usage events to a single Cursor Cloud agent ID.",
+)
+@click.option(
+    "--no-export",
+    is_flag=True,
+    default=False,
+    help="Persist usage rows locally without exporting billing spans to Logfire.",
+)
+def sync_usage_cmd(
+    since: str | None,
+    until: str | None,
+    agent_id: str | None,
+    no_export: bool,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    config = Config.load()
+    effective_since = since.strip() if isinstance(since, str) and since.strip() else None
+    effective_until = until.strip() if isinstance(until, str) and until.strip() else None
+    if effective_since is None and effective_until is None:
+        now = datetime.now(UTC)
+        effective_since = (now - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%S.") + (
+            f"{now.microsecond // 1000:03d}Z"
+        )
+        effective_until = now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
+    try:
+        result = sync_usage_window(
+            config,
+            since=effective_since,
+            until=effective_until,
+            agent_id=agent_id,
+            export=not no_export,
+        )
+    except (ValueError, AdminUsageAPIError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(
+        f"fetched={result.fetched} "
+        f"matched={result.matched} "
+        f"appended={result.appended} "
+        f"exported={result.exported} "
+        f"skipped_inline={result.skipped_inline} "
+        f"skipped_duplicate={result.skipped_duplicate}"
+    )
