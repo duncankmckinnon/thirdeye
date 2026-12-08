@@ -5,12 +5,18 @@ from pathlib import Path
 import click
 
 from thirdeye._compat import fsops
+from thirdeye.platforms.cursor.cloud.cli_helpers import status_cmd, sync_cmd, watch_cmd
 from thirdeye.platforms.cursor.install import CursorProjectHooks
 
 
 @click.group(name="cursor", help="Cursor / Grok Build Cloud Agent tracing helpers.")
 def cursor_group() -> None:
     pass
+
+
+cursor_group.add_command(sync_cmd)
+cursor_group.add_command(watch_cmd)
+cursor_group.add_command(status_cmd)
 
 
 @cursor_group.group(name="cloud", help="Manage project-scoped Cursor Cloud Agent hooks.")
