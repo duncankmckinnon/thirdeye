@@ -96,7 +96,7 @@ def test_maps_tool_result_to_tool_result_kind():
 
 @pytest.mark.parametrize(
     "event_type",
-    ["subagent_start", "subagent_message", "turn_stop"],
+    ["subagent_start", "subagent_message", "turn_stop", "pre_compact"],
 )
 def test_maps_lifecycle_event_types_to_lifecycle_kind(event_type: str):
     events = [_event(0, event_type, subagent_id="child-1")]
@@ -671,7 +671,10 @@ def test_tool_result_response_preserves_structures_without_stringifying():
     assert _messages(events)[0]["parts"][0]["response"] == structured
 
 
-@pytest.mark.parametrize("event_type", ["subagent_start", "subagent_message", "turn_stop"])
+@pytest.mark.parametrize(
+    "event_type",
+    ["subagent_start", "subagent_message", "turn_stop", "pre_compact"],
+)
 def test_lifecycle_interactions_are_excluded_from_messages(event_type: str):
     events = [
         _event(0, "user_message", prompt="start"),

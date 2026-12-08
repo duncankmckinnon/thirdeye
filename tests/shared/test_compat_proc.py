@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from thirdeye._compat.proc import pid_alive, spawn_detached
+from thirdeye._compat.proc import pid_alive, spawn_and_wait, spawn_detached
 
 
 def test_spawn_detached_child_completes(tmp_path: Path) -> None:
@@ -54,3 +54,67 @@ def test_pid_alive_does_not_terminate_target() -> None:
         if process.poll() is None:
             process.terminate()
             process.wait(timeout=2)
+
+
+def test_spawn_and_wait_returns_true_on_clean_exit(tmp_path: Path) -> None:
+    marker = tmp_path / "done"
+    ok = spawn_and_wait(
+        [
+            sys.executable,
+            "-c",
+            "from pathlib import Path; Path(__import__('sys').argv[1]).touch()",
+            str(marker),
+        ],
+        timeout_s=5.0,
+    )
+    assert ok is True
+    assert marker.is_file()
+
+
+def test_spawn_and_wait_returns_false_on_nonzero_exit() -> None:
+    ok = spawn_and_wait([sys.executable, "-c", "import sys; sys.exit(2)"], timeout_s=5.0)
+    assert ok is False
+
+
+def test_spawn_and_wait_times_out_without_killing_child(tmp_path: Path) -> None:
+    marker = tmp_path / "finished-after-timeout"
+    ok = spawn_and_wait(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, time; from pathlib import Path; "
+                "time.sleep(0.25); Path(sys.argv[1]).touch()"
+            ),
+            str(marker),
+        ],
+        timeout_s=0.05,
+    )
+    assert ok is False
+
+    deadline = time.monotonic() + 5.0
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert marker.is_file()
+
+
+def test_spawn_and_wait_produces_zero_stdout_and_stderr(tmp_path: Path, capfd) -> None:
+    marker = tmp_path / "quiet"
+    ok = spawn_and_wait(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; from pathlib import Path; "
+                "print('noisy stdout'); print('noisy stderr', file=sys.stderr); "
+                "Path(sys.argv[1]).touch()"
+            ),
+            str(marker),
+        ],
+        timeout_s=5.0,
+    )
+    captured = capfd.readouterr()
+    assert ok is True
+    assert marker.is_file()
+    assert captured.out == ""
+    assert captured.err == ""

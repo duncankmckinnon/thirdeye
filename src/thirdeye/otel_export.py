@@ -59,6 +59,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 
 # Spawning now goes through `thirdeye._compat.proc`, but the symbol stays
@@ -106,6 +107,7 @@ _ATTR_PRIMITIVES = (str, bool, int, float)
 _LOGFIRE_JSON_SCHEMA_KEY = "logfire.json_schema"
 
 _FLUSH_TIMEOUT_MS = 2000
+_DEFAULT_SYNC_TIMEOUT_MS = 3000
 
 # The name a platform goes by on Logfire's Agents page. Only platforms whose
 # internal key differs from the name their CLI is known by need an entry; any
@@ -531,7 +533,15 @@ def _write_job(thirdeye_home: Path, payload: dict[str, Any]) -> Path:
     jobs_dir = otel_jobs_dir(thirdeye_home)
     jobs_dir.mkdir(parents=True, exist_ok=True)
     job_path = jobs_dir / f"{new_ulid()}.json"
-    job_path.write_text(json.dumps(payload, default=str), encoding="utf-8", newline="\n")
+    tmp = jobs_dir / f".{job_path.name}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(payload, default=str))
+            handle.flush()
+        fsops.replace(tmp, job_path)
+    except Exception:
+        fsops.unlink(tmp, missing_ok=True)
+        raise
     return job_path
 
 
@@ -543,9 +553,38 @@ def _write_accounting_job(thirdeye_home: Path, payload: dict[str, Any]) -> Path:
     digest = hashlib.sha256(job_id.encode("utf-8")).hexdigest()
     job_path = jobs_dir / f"accounting-{digest}.json"
     queued = {**payload, "state": "queued", "attempt": int(payload.get("attempt", 0))}
-    if not _atomic_create(job_path, json.dumps(queued, default=str)):
-        return job_path
+    serialized = json.dumps(queued, default=str)
+    tmp = jobs_dir / f".accounting-{digest}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(serialized)
+            handle.flush()
+        try:
+            os.link(tmp, job_path)
+        except FileExistsError:
+            pass
+        except OSError:
+            _atomic_create(job_path, serialized)
+    finally:
+        fsops.unlink(tmp, missing_ok=True)
     return job_path
+
+
+def _sync_mode_enabled() -> bool:
+    return os.environ.get("THIRDEYE_OTEL_SYNC", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _sync_timeout_s() -> float:
+    raw = os.environ.get("THIRDEYE_OTEL_SYNC_TIMEOUT_MS", "").strip()
+    if not raw:
+        return _DEFAULT_SYNC_TIMEOUT_MS / 1000.0
+    try:
+        timeout_ms = float(raw)
+    except ValueError:
+        return _DEFAULT_SYNC_TIMEOUT_MS / 1000.0
+    if not math.isfinite(timeout_ms) or timeout_ms < 0:
+        return _DEFAULT_SYNC_TIMEOUT_MS / 1000.0
+    return min(timeout_ms / 1000.0, 300.0)
 
 
 def _spawn(job_path: Path) -> None:
@@ -559,6 +598,34 @@ def _spawn(job_path: Path) -> None:
     alongside the hook that spawned it.
     """
     proc.spawn_detached([sys.executable, "-m", "thirdeye.otel_worker", str(job_path)])
+
+
+def _spawn_terminal(
+    job_path: Path,
+    *,
+    config: Config,
+    phase: str,
+    platform: str,
+    session_id: str,
+) -> None:
+    """Dispatch a terminal export job: bounded sync+drain when enabled, else detached."""
+    if not _sync_mode_enabled():
+        _spawn(job_path)
+        return
+    timeout_s = _sync_timeout_s()
+    completed = proc.spawn_and_wait(
+        [sys.executable, "-m", "thirdeye.otel_worker", str(job_path), "--drain"],
+        timeout_s=timeout_s,
+    )
+    if not completed:
+        log_capture_error(
+            thirdeye_home=config.root,
+            phase=phase,
+            level="warn",
+            platform=platform,
+            session_id=session_id,
+            message=f"sync worker drain did not finish cleanly within {timeout_s:.3f}s",
+        )
 
 
 # How long a "pending" turn claim is honored before being treated as
@@ -643,7 +710,13 @@ def export_turn(
                 "turn": turn,
             },
         )
-        _spawn(job_path)
+        _spawn_terminal(
+            job_path,
+            config=config,
+            phase="logfire_turn_export_spawn",
+            platform=platform,
+            session_id=session_id,
+        )
     except Exception as exc:
         log_capture_error(
             thirdeye_home=config.root,
@@ -744,7 +817,13 @@ def export_session_accounting(
                 "span_id": logical_span_id,
             },
         )
-        _spawn(job_path)
+        _spawn_terminal(
+            job_path,
+            config=config,
+            phase="logfire_session_accounting_export_spawn",
+            platform=platform,
+            session_id=session_id,
+        )
         return True
     except Exception as exc:
         log_capture_error(
@@ -795,7 +874,13 @@ def export_turn_accounting(
         if turn_span_id is not None:
             payload["turn_span_id"] = str(turn_span_id)
         job_path = _write_accounting_job(config.root, payload)
-        _spawn(job_path)
+        _spawn_terminal(
+            job_path,
+            config=config,
+            phase="logfire_turn_accounting_export_spawn",
+            platform=platform,
+            session_id=session_id,
+        )
         return True
     except Exception as exc:
         log_capture_error(
@@ -861,7 +946,13 @@ def export_subagent_turn(
                 "turn": turn,
             },
         )
-        _spawn(job_path)
+        _spawn_terminal(
+            job_path,
+            config=config,
+            phase="logfire_subagent_turn_export_spawn",
+            platform=platform,
+            session_id=session_id,
+        )
     except Exception as exc:
         log_capture_error(
             thirdeye_home=config.root,

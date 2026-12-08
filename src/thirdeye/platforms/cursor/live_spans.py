@@ -34,6 +34,7 @@ from thirdeye.span_ids import (
     trace_id_for_session,
     turn_span_id,
 )
+from thirdeye.tracing.model import ToolCallSpanDict
 from thirdeye.usage.errlog import log_capture_error
 
 _PLATFORM = "cursor"
@@ -335,6 +336,31 @@ def emit_task_parent_span(
             pass
 
 
+def _live_tool_span(
+    *,
+    session_id: str,
+    parent_span_id: int,
+    turn_seq: int,
+    turn_id: int,
+    tool: ToolCallSpanDict,
+) -> dict[str, Any]:
+    span: dict[str, Any] = {
+        "name": f"tool: {tool['name']}",
+        "tool_name": tool["name"],
+        "tool_call_id": tool["tool_call_id"],
+        "span_id": tool_span_id(_PLATFORM, session_id, tool["tool_call_id"]),
+        "parent_span_id": parent_span_id,
+        "turn_seq": turn_seq,
+        "turn_span_id": str(turn_id),
+        "start_ts": tool["start_ts"],
+        "end_ts": tool["end_ts"],
+        "attributes": tool["attributes"],
+    }
+    if tool.get("error"):
+        span["error"] = tool["error"]
+    return span
+
+
 def _emit_live_tools(
     config: Config,
     session_dir_: Path,
@@ -371,18 +397,13 @@ def _emit_live_tools(
         turn_id = turn_span_id(_PLATFORM, session_id, turn_seq)
         parent_id = chat_span_id(_PLATFORM, session_id, generation_id)
         spans = [
-            {
-                "name": f"tool: {tool['name']}",
-                "tool_name": tool["name"],
-                "tool_call_id": tool["tool_call_id"],
-                "span_id": tool_span_id(_PLATFORM, session_id, tool["tool_call_id"]),
-                "parent_span_id": parent_id,
-                "turn_seq": turn_seq,
-                "turn_span_id": str(turn_id),
-                "start_ts": tool["start_ts"],
-                "end_ts": tool["end_ts"],
-                "attributes": tool["attributes"],
-            }
+            _live_tool_span(
+                session_id=session_id,
+                parent_span_id=parent_id,
+                turn_seq=turn_seq,
+                turn_id=turn_id,
+                tool=tool,
+            )
             for tool in fresh
         ]
         if not export_spans(
@@ -491,18 +512,13 @@ def _emit_live_interactions(
 
         chat_id = chat_span_id(_PLATFORM, session_id, generation_id)
         tool_spans = [
-            {
-                "name": f"tool: {tool['name']}",
-                "tool_name": tool["name"],
-                "tool_call_id": tool["tool_call_id"],
-                "span_id": tool_span_id(_PLATFORM, session_id, tool["tool_call_id"]),
-                "parent_span_id": chat_id,
-                "turn_seq": turn_seq,
-                "turn_span_id": str(turn_id),
-                "start_ts": tool["start_ts"],
-                "end_ts": tool["end_ts"],
-                "attributes": tool["attributes"],
-            }
+            _live_tool_span(
+                session_id=session_id,
+                parent_span_id=chat_id,
+                turn_seq=turn_seq,
+                turn_id=turn_id,
+                tool=tool,
+            )
             for tool in fresh_tools
         ]
 

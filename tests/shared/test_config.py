@@ -174,3 +174,132 @@ class TestCaptureEnvPatternsPersistence:
         Config.load().write_capture_env_patterns(())
         assert Config.load().capture_env_patterns == ()
         assert "capture_env" not in yaml.safe_load((tmp_path / "config.yaml").read_text())
+
+
+class TestLogfireEnvOverrides:
+    def test_token_env_sets_token_and_enables_by_default(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        monkeypatch.setenv("THIRDEYE_LOGFIRE_TOKEN", "env-token")
+
+        config = Config.load()
+        assert config.logfire == LogfireSettings(enabled=True, token="env-token", api_key=None)
+
+    def test_token_env_overrides_disabled_config_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        (tmp_path / "config.yaml").write_text(
+            yaml.safe_dump({"logfire": {"enabled": False, "token": "disk-token"}})
+        )
+        monkeypatch.setenv("THIRDEYE_LOGFIRE_TOKEN", "env-token")
+
+        config = Config.load()
+        assert config.logfire == LogfireSettings(enabled=True, token="env-token", api_key=None)
+
+    @pytest.mark.parametrize("falsey", ["0", "false", "no", "FALSE", " No "])
+    def test_enabled_env_falsey_overrides_token_env_and_config_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, falsey: str
+    ) -> None:
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        (tmp_path / "config.yaml").write_text(
+            yaml.safe_dump({"logfire": {"enabled": True, "token": "disk-token"}})
+        )
+        monkeypatch.setenv("THIRDEYE_LOGFIRE_TOKEN", "env-token")
+        monkeypatch.setenv("THIRDEYE_LOGFIRE_ENABLED", falsey)
+
+        config = Config.load()
+        assert config.logfire == LogfireSettings(enabled=False, token="env-token", api_key=None)
+
+    @pytest.mark.parametrize("truthy", ["1", "true", "yes", "TRUE", " Yes "])
+    def test_enabled_env_truthy_overrides_disabled_config_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, truthy: str
+    ) -> None:
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        (tmp_path / "config.yaml").write_text(
+            yaml.safe_dump({"logfire": {"enabled": False, "token": "disk-token"}})
+        )
+        monkeypatch.setenv("THIRDEYE_LOGFIRE_ENABLED", truthy)
+
+        config = Config.load()
+        assert config.logfire == LogfireSettings(enabled=True, token="disk-token", api_key=None)
+
+    def test_api_key_env_overrides_config_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        (tmp_path / "config.yaml").write_text(
+            yaml.safe_dump({"logfire": {"enabled": True, "token": "t", "api_key": "disk-key"}})
+        )
+        monkeypatch.setenv("THIRDEYE_LOGFIRE_API_KEY", "env-key")
+
+        config = Config.load()
+        assert config.logfire == LogfireSettings(enabled=True, token="t", api_key="env-key")
+
+    def test_empty_and_unrecognized_envs_do_not_override_config_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        (tmp_path / "config.yaml").write_text(
+            yaml.safe_dump({"logfire": {"enabled": False, "token": "disk-tok", "api_key": "dk"}})
+        )
+        monkeypatch.setenv("THIRDEYE_LOGFIRE_TOKEN", "   ")
+        monkeypatch.setenv("THIRDEYE_LOGFIRE_ENABLED", "maybe")
+        monkeypatch.setenv("THIRDEYE_LOGFIRE_API_KEY", "")
+
+        config = Config.load()
+        assert config.logfire == LogfireSettings(enabled=False, token="disk-tok", api_key="dk")
+
+    def test_bare_logfire_token_is_ignored(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        monkeypatch.setenv("LOGFIRE_TOKEN", "bare-token")
+
+        assert Config.load().logfire == LogfireSettings(enabled=False, token=None, api_key=None)
+
+
+class TestPersistedLogfireSettingsAndEnvLeakGuard:
+    def test_persisted_logfire_settings_ignores_env_overrides(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        (tmp_path / "config.yaml").write_text(
+            yaml.safe_dump({"logfire": {"enabled": False, "token": "disk-tok", "api_key": "disk"}}),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("THIRDEYE_LOGFIRE_TOKEN", "env-secret-tok")
+        monkeypatch.setenv("THIRDEYE_LOGFIRE_ENABLED", "1")
+        monkeypatch.setenv("THIRDEYE_LOGFIRE_API_KEY", "env-secret-api")
+
+        cfg = Config.load()
+        assert cfg.logfire == LogfireSettings(
+            enabled=True, token="env-secret-tok", api_key="env-secret-api"
+        )
+        assert cfg.persisted_logfire_settings() == LogfireSettings(
+            enabled=False, token="disk-tok", api_key="disk"
+        )
+
+    def test_logfire_disable_does_not_persist_env_token_or_api_key(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from click.testing import CliRunner
+
+        from thirdeye.commands.logfire_cmd import logfire_group
+
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        (tmp_path / "config.yaml").write_text(
+            yaml.safe_dump({"logfire": {"enabled": True, "token": "disk-tok"}}),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("THIRDEYE_LOGFIRE_TOKEN", "env-secret-tok")
+        monkeypatch.setenv("THIRDEYE_LOGFIRE_API_KEY", "env-secret-api")
+
+        result = CliRunner().invoke(logfire_group, ["disable"])
+        assert result.exit_code == 0
+
+        on_disk = yaml.safe_load((tmp_path / "config.yaml").read_text(encoding="utf-8"))["logfire"]
+        assert on_disk == {"enabled": False, "token": "disk-tok", "api_key": None}
+        assert "env-secret-tok" not in (tmp_path / "config.yaml").read_text(encoding="utf-8")
+        assert "env-secret-api" not in (tmp_path / "config.yaml").read_text(encoding="utf-8")

@@ -1774,3 +1774,144 @@ def test_task_parent_emits_when_task_event_has_no_generation_id(tmp_path: Path, 
     assert span["name"] == "tool: Task"
     assert int(span["span_id"]) == tool_span_id("cursor", sid, "call-orphan")
     assert span["turn_seq"] in {user_seq, task_seq}
+
+
+def test_live_tool_and_interaction_sweeps_propagate_tool_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    config = _config(tmp_path)
+    store = Store(config)
+    sid, generation = "cursor-session", "gen-err"
+    _append(store, sid, "user_message", {"generation_id": generation, "prompt": "run"})
+    _append(
+        store,
+        sid,
+        "tool_call",
+        {
+            "generation_id": generation,
+            "tool_name": "shell",
+            "cursor_tool_family": "shell",
+            "tool_call_id": "call-bad",
+            "command": "false",
+        },
+    )
+    bad_seq = _append(
+        store,
+        sid,
+        "tool_result",
+        {
+            "generation_id": generation,
+            "tool_name": "shell",
+            "cursor_tool_family": "shell",
+            "tool_call_id": "call-bad",
+            "exit_code": 1,
+        },
+    )
+    _append(
+        store,
+        sid,
+        "tool_call",
+        {
+            "generation_id": generation,
+            "tool_name": "read_file",
+            "cursor_tool_family": "read_file",
+            "tool_call_id": "call-ok",
+            "path": "README.md",
+        },
+    )
+    ok_seq = _append(
+        store,
+        sid,
+        "tool_result",
+        {
+            "generation_id": generation,
+            "tool_name": "read_file",
+            "cursor_tool_family": "read_file",
+            "tool_call_id": "call-ok",
+            "exit_code": 0,
+            "output": "hi",
+        },
+    )
+
+    exported: list[list[dict]] = []
+    monkeypatch.setattr(
+        "thirdeye.platforms.cursor.live_spans.export_spans",
+        lambda *args: exported.append(args[-1]) or True,
+    )
+    sd = session_dir(tmp_path, "cursor", sid)
+
+    emit_live_tools(config, sd, sid, "/repo", generation, bad_seq)
+    emit_live_interactions(config, sd, sid, "/repo", generation, ok_seq)
+
+    assert len(exported) == 2
+    bad_span = exported[0][0]
+    ok_span = exported[1][0]
+    assert bad_span["tool_call_id"] == "call-bad"
+    assert bad_span["error"] == "exit code 1"
+    assert ok_span["tool_call_id"] == "call-ok"
+    assert "error" not in ok_span
+
+
+def test_emit_live_interactions_propagates_tool_error_to_otel_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from opentelemetry.trace import StatusCode
+
+    config = _config(tmp_path)
+    store = Store(config)
+    sid, generation = "cursor-session", "gen-live-err"
+    _append(store, sid, "user_message", {"generation_id": generation, "prompt": "run"})
+    _append(
+        store,
+        sid,
+        "tool_call",
+        {
+            "generation_id": generation,
+            "tool_name": "Grep",
+            "tool_use_id": "call-fail",
+        },
+    )
+    fail_seq = _append(
+        store,
+        sid,
+        "tool_result",
+        {
+            "generation_id": generation,
+            "tool_name": "Grep",
+            "tool_use_id": "call-fail",
+            "is_error": True,
+            "error": "invalid regex",
+        },
+    )
+
+    exported: list[list[dict]] = []
+    monkeypatch.setattr(
+        "thirdeye.platforms.cursor.live_spans.export_spans",
+        lambda *args: exported.append(args[-1]) or True,
+    )
+    sd = session_dir(tmp_path, "cursor", sid)
+    emit_live_interactions(config, sd, sid, "/repo", generation, fail_seq)
+
+    assert len(exported) == 1
+    live_span = exported[0][0]
+    assert live_span["error"] == "invalid regex"
+
+    exporter = _worker_exporter(monkeypatch)
+    otel_export._export_spans_batch(
+        config=config,
+        session_dir_=sd,
+        session_id=sid,
+        platform="cursor",
+        cwd="/repo",
+        trace_id=trace_id_for_session("cursor", sid),
+        spans=[
+            {
+                **live_span,
+                "span_id": str(live_span["span_id"]),
+                "parent_span_id": str(live_span["parent_span_id"]),
+            }
+        ],
+    )
+    otel_span = [span for span in exporter.exported_spans if span.name == "tool: Grep"][-1]
+    assert otel_span.status.status_code is StatusCode.ERROR
+    assert otel_span.status.description == "invalid regex"

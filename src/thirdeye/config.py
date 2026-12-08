@@ -21,6 +21,18 @@ def _parse_patterns(raw: str) -> tuple[str, ...]:
     return tuple(p.strip() for p in raw.split(",") if p.strip())
 
 
+def _parse_bool_env(raw: str | None) -> bool | None:
+    """Parse ``1``/``true``/``yes`` vs ``0``/``false``/``no`` env var values."""
+    if raw is None:
+        return None
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes"}:
+        return True
+    if normalized in {"0", "false", "no"}:
+        return False
+    return None
+
+
 def _coerce_patterns(value: Any) -> tuple[str, ...]:
     """Normalize a config.yaml ``capture_env`` value to a pattern tuple.
 
@@ -101,10 +113,27 @@ class Config:
         patterns = _parse_patterns(os.environ.get("THIRDEYE_CAPTURE_ENV", ""))
         if not patterns:
             patterns = _coerce_patterns(raw.get("capture_env"))
+
+        base_logfire = LogfireSettings.from_dict(raw.get("logfire"))
+        token = base_logfire.token
+        enabled = base_logfire.enabled
+        api_key = base_logfire.api_key
+
+        env_token = os.environ.get("THIRDEYE_LOGFIRE_TOKEN", "").strip()
+        if env_token:
+            token = env_token
+            enabled = True
+        env_enabled = _parse_bool_env(os.environ.get("THIRDEYE_LOGFIRE_ENABLED"))
+        if env_enabled is not None:
+            enabled = env_enabled
+        env_api_key = os.environ.get("THIRDEYE_LOGFIRE_API_KEY", "").strip()
+        if env_api_key:
+            api_key = env_api_key
+
         return cls(
             root=resolved,
             capture_env_patterns=patterns,
-            logfire=LogfireSettings.from_dict(raw.get("logfire")),
+            logfire=LogfireSettings(enabled=enabled, token=token, api_key=api_key),
         )
 
     @property
@@ -114,6 +143,11 @@ class Config:
     @property
     def config_file(self) -> Path:
         return self.root / "config.yaml"
+
+    def persisted_logfire_settings(self) -> LogfireSettings:
+        """Read Logfire settings directly from ``config.yaml`` without env overrides."""
+        raw = _read_config_yaml(self.config_file)
+        return LogfireSettings.from_dict(raw.get("logfire"))
 
     def write_logfire_settings(self, settings: LogfireSettings) -> Config:
         """Persist ``settings`` to config.yaml, preserving other top-level keys.

@@ -2910,3 +2910,437 @@ def test_hook_reconstructed_subagent_carries_its_model_into_the_agent_name() -> 
 
     assert turn["llm_calls"] == []
     assert _agent_name("cursor", _turn_model(turn)) == "cursor[claude-sonnet-4]"
+
+
+class TestCursorCloudParity:
+    def test_tool_span_extracts_errors_and_handles_exit_codes_and_booleans(self):
+        err_flag = _reconstructed_tools(
+            [
+                _tool_event(1, "tool_call", tool_name="Grep", tool_use_id="t1"),
+                _tool_event(2, "tool_result", tool_name="Grep", tool_use_id="t1", is_error=True),
+            ]
+        )[0]
+        assert err_flag["error"] == "tool failed"
+
+        err_msg = _reconstructed_tools(
+            [
+                _tool_event(
+                    3,
+                    "tool_result",
+                    tool_name="Grep",
+                    tool_use_id="t2",
+                    errorMessage="bad pattern",
+                ),
+            ]
+        )[0]
+        assert err_msg["error"] == "bad pattern"
+
+        nonzero_int = _reconstructed_tools(
+            [
+                _tool_event(
+                    4,
+                    "tool_result",
+                    tool_name="shell",
+                    tool_use_id="t3",
+                    exit_code=2,
+                ),
+            ]
+        )[0]
+        assert nonzero_int["error"] == "exit code 2"
+
+        nonzero_str = _reconstructed_tools(
+            [
+                _tool_event(
+                    5,
+                    "tool_result",
+                    tool_name="shell",
+                    tool_use_id="t4",
+                    exit_code="1",
+                ),
+            ]
+        )[0]
+        assert nonzero_str["error"] == "exit code 1"
+
+        zero_ok = _reconstructed_tools(
+            [
+                _tool_event(
+                    6,
+                    "tool_result",
+                    tool_name="shell",
+                    tool_use_id="t5",
+                    exit_code=0,
+                ),
+                _tool_event(
+                    7,
+                    "tool_result",
+                    tool_name="shell",
+                    tool_use_id="t6",
+                    exit_code="0",
+                ),
+                _tool_event(
+                    8,
+                    "tool_result",
+                    tool_name="shell",
+                    tool_use_id="t7",
+                    exit_code=True,
+                ),
+                _tool_event(
+                    9,
+                    "tool_result",
+                    tool_name="shell",
+                    tool_use_id="t8",
+                    exit_code=False,
+                ),
+            ]
+        )
+        assert all("error" not in tool for tool in zero_ok)
+
+    def test_build_turn_sets_compact_count_and_cloud_hosting_attributes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        sid, generation = "cloud-session", "gen-cloud"
+        store = Store(Config(root=tmp_path))
+        _append(
+            store,
+            sid,
+            "user_message",
+            {"generation_id": generation, "prompt": "go", "cursor_hosting": "cloud"},
+        )
+        _append(store, sid, "pre_compact", {"generation_id": generation, "trigger": "auto"})
+        _append(store, sid, "pre_compact", {"trigger": "manual"})
+        _append(store, sid, "assistant_message", {"generation_id": generation, "text": "done"})
+        stop_seq = _append(store, sid, "turn_stop", {"generation_id": generation})
+
+        turn = build_turn(
+            session_dir_=session_dir(tmp_path, "cursor", sid),
+            session_id=sid,
+            generation_id=generation,
+            stop_seq=stop_seq,
+        )
+
+        assert turn is not None
+        assert turn["attributes"]["thirdeye.compact.count"] == 2
+        assert turn["attributes"]["thirdeye.cursor.hosting"] == "cloud"
+        assert any(
+            item["kind"] == "lifecycle"
+            and item["attributes"]["thirdeye.interaction.source_type"] == "pre_compact"
+            for item in (turn.get("interactions") or [])
+        )
+
+    def test_build_turn_handles_cloud_turn_without_before_submit_prompt(self, tmp_path: Path):
+        sid = "cloud-initial-turn"
+        store = Store(Config(root=tmp_path))
+        # Turn 1 had a user prompt and stopped.
+        _append(store, sid, "user_message", {"generation_id": "gen-1", "prompt": "turn 1"})
+        _append(store, sid, "assistant_message", {"generation_id": "gen-1", "text": "ok 1"})
+        _append(store, sid, "turn_stop", {"generation_id": "gen-1"})
+
+        # Turn 2 starts directly with thought/tool/response/stop (no beforeSubmitPrompt)
+        # and Stop carries a successor generation id.
+        thought_seq = _append(
+            store,
+            sid,
+            "assistant_thought",
+            {"generation_id": "gen-2", "text": "inspecting repo", "model": "claude-4-sonnet"},
+        )
+        _read_call(store, sid, "gen-2", tool_use_id="read-1", path="README.md")
+        _read_result(
+            store,
+            sid,
+            "gen-2",
+            tool_use_id="read-1",
+            error="missing file",
+            is_error=True,
+        )
+        _append(
+            store,
+            sid,
+            "assistant_message",
+            {"generation_id": "gen-2", "text": "README missing"},
+        )
+        stop_seq = _append(
+            store,
+            sid,
+            "turn_stop",
+            {"generation_id": "successor-gen-3", "input_tokens": 50, "output_tokens": 10},
+        )
+
+        turn = build_turn(
+            session_dir_=session_dir(tmp_path, "cursor", sid),
+            session_id=sid,
+            generation_id="successor-gen-3",
+            stop_seq=stop_seq,
+        )
+
+        assert turn is not None
+        assert turn["turn_id"] == str(thought_seq)
+        assert turn["input_message"] == ""
+        assert turn["output_message"] == "README missing"
+        assert turn["attributes"]["cursor.generation.id"] == "gen-2"
+        call = turn["llm_calls"][0]
+        assert call["call_id"] == "gen-2"
+        assert call["model"] == "claude-4-sonnet"
+        assert call["tool_calls"][0]["error"] == "missing file"
+
+    def test_build_session_turn_handles_promptless_tools_and_sets_cloud_and_compact_attrs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("THIRDEYE_CURSOR_CLOUD", "1")
+        sid = "cloud-session-wide"
+        store = Store(Config(root=tmp_path))
+        _append(
+            store,
+            sid,
+            "tool_call",
+            {"generation_id": "gen-init", "tool_name": "read_file", "path": "a.py"},
+        )
+        _append(
+            store,
+            sid,
+            "tool_result",
+            {"generation_id": "gen-init", "tool_name": "read_file", "output": "x"},
+        )
+        _append(store, sid, "pre_compact", {"generation_id": "gen-init"})
+        stop_seq = _append(
+            store,
+            sid,
+            "turn_stop",
+            {"generation_id": "gen-init", "model": "gpt-5", "input_tokens": 12},
+        )
+
+        turn = build_session_turn(
+            session_dir_=session_dir(tmp_path, "cursor", sid),
+            session_id=sid,
+            stop_seq=stop_seq,
+        )
+
+        assert turn is not None
+        assert turn["attributes"]["cursor.session_wide"] is True
+        assert turn["attributes"]["thirdeye.compact.count"] == 1
+        assert turn["attributes"]["thirdeye.cursor.hosting"] == "cloud"
+        assert len(turn["llm_calls"]) == 1
+        assert turn["llm_calls"][0]["model"] == "gpt-5"
+        assert turn["llm_calls"][0]["usage"]["input_tokens"] == 12
+        assert [t["name"] for t in turn["llm_calls"][0]["tool_calls"]] == ["read_file"]
+
+    def test_tool_span_ignores_empty_zero_false_errors_and_formats_structured_dicts(self):
+        ignored = _reconstructed_tools(
+            [
+                _tool_event(1, "tool_result", tool_name="Grep", tool_use_id="t1", error={}),
+                _tool_event(2, "tool_result", tool_name="Grep", tool_use_id="t2", error=[]),
+                _tool_event(3, "tool_result", tool_name="Grep", tool_use_id="t3", error=0),
+                _tool_event(4, "tool_result", tool_name="Grep", tool_use_id="t4", error=False),
+            ]
+        )
+        assert all("error" not in tool for tool in ignored)
+
+        with_msg = _reconstructed_tools(
+            [
+                _tool_event(
+                    5,
+                    "tool_result",
+                    tool_name="Grep",
+                    tool_use_id="t5",
+                    error={"code": 500, "message": "server exploded"},
+                )
+            ]
+        )[0]
+        assert with_msg["error"] == "server exploded"
+
+        without_msg = _reconstructed_tools(
+            [
+                _tool_event(
+                    6,
+                    "tool_result",
+                    tool_name="Grep",
+                    tool_use_id="t6",
+                    error={"code": 500, "detail": "unknown"},
+                )
+            ]
+        )[0]
+        assert json.loads(without_msg["error"]) == {"code": 500, "detail": "unknown"}
+
+    def test_resolve_turn_generation_skips_subagent_generations_in_promptless_turn(
+        self, tmp_path: Path
+    ):
+        sid = "promptless-with-subagent"
+        store = Store(Config(root=tmp_path))
+        _append(
+            store,
+            sid,
+            "assistant_thought",
+            {"generation_id": "parent-gen", "text": "planning", "model": "claude-4-sonnet"},
+        )
+        _append(
+            store,
+            sid,
+            "tool_call",
+            {
+                "generation_id": "parent-gen",
+                "tool_name": "Task",
+                "tool_use_id": "call-sub-1",
+            },
+        )
+        _append(
+            store,
+            sid,
+            "subagent_start",
+            {
+                "generation_id": "parent-gen",
+                "subagent_id": "sub-1",
+                "tool_call_id": "call-sub-1",
+            },
+        )
+        child_gen = cursor_subagent_generation_id("call-sub-1")
+        _append(
+            store,
+            sid,
+            "tool_call",
+            {"generation_id": child_gen, "tool_name": "Grep", "tool_use_id": "child-grep"},
+        )
+        stop_seq = _append(
+            store,
+            sid,
+            "turn_stop",
+            {"generation_id": "successor-gen", "input_tokens": 20},
+        )
+
+        turn = build_turn(
+            session_dir_=session_dir(tmp_path, "cursor", sid),
+            session_id=sid,
+            generation_id="successor-gen",
+            stop_seq=stop_seq,
+        )
+        assert turn is not None
+        assert turn["attributes"]["cursor.generation.id"] == "parent-gen"
+
+        from thirdeye.platforms.cursor.tracing import resolve_turn_generation
+
+        # If Stop itself carries the child subagent generation, it must not resolve to child_gen.
+        stop_seq_2 = _append(store, sid, "turn_stop", {"generation_id": child_gen})
+        events = list(store.reader(sid).iter_events())
+        assert (
+            resolve_turn_generation(
+                events,
+                generation_id=child_gen,
+                session_id=sid,
+                stop_seq=stop_seq_2,
+            )
+            == ""
+        )
+
+    def test_build_session_turn_prefix_tools_clamp_ts_model_fallback_and_committed_filter(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from thirdeye.platforms.cursor.live_spans import emit_live_interactions
+
+        sid = "session-wide-fixes"
+        config = _cursor_config(tmp_path)
+        store = Store(config)
+        sd = session_dir(tmp_path, "cursor", sid)
+        monkeypatch.setattr(
+            "thirdeye.platforms.cursor.live_spans.export_spans",
+            lambda *args: True,
+        )
+        _set_next_timestamps(
+            monkeypatch,
+            [
+                "2026-09-02T12:00:01.000Z",
+                "2026-09-02T12:00:02.000Z",
+                "2026-09-02T12:00:03.000Z",
+                "2026-09-02T12:00:04.000Z",
+                "2026-09-02T12:00:05.000Z",
+                "2026-09-02T12:00:06.000Z",
+                "2026-09-02T12:00:07.000Z",
+                "2026-09-02T12:00:08.000Z",
+            ],
+        )
+
+        # Prefix unkeyed tool call + result before first valid signal, plus a bogus first signal.
+        _append(
+            store,
+            sid,
+            "tool_call",
+            {"tool_name": "Grep", "tool_use_id": "prefix-tool", "tool_input": {"q": "a"}},
+        )
+        _append(
+            store,
+            sid,
+            "tool_result",
+            {"tool_name": "Grep", "tool_use_id": "prefix-tool", "result": "ok"},
+        )
+        _append(
+            store,
+            sid,
+            "assistant_thought",
+            {"generation_id": sid, "text": "bogus gen"},
+        )
+        _append(
+            store,
+            sid,
+            "user_message",
+            {"generation_id": "real-gen", "prompt": "go"},
+        )
+        _append(
+            store,
+            sid,
+            "assistant_message",
+            {"generation_id": "real-gen", "text": "done"},
+        )
+        _append(
+            store,
+            sid,
+            "tool_call",
+            {"generation_id": "real-gen", "tool_name": "Grep", "tool_use_id": "live-tool"},
+        )
+        live_res_seq = _append(
+            store,
+            sid,
+            "tool_result",
+            {
+                "generation_id": "real-gen",
+                "tool_name": "Grep",
+                "tool_use_id": "live-tool",
+                "result": "live",
+            },
+        )
+        emit_live_interactions(config, sd, sid, "/repo", "real-gen", live_res_seq)
+        stop_seq = _append(
+            store,
+            sid,
+            "turn_stop",
+            {"generation_id": "real-gen"},
+        )
+
+        turn = build_session_turn(session_dir_=sd, session_id=sid, stop_seq=stop_seq)
+        assert turn is not None
+        assert len(turn["llm_calls"]) == 1
+        call = turn["llm_calls"][0]
+        assert call["start_ts"] == "2026-09-02T12:00:01.000Z"
+        assert [t["tool_call_id"] for t in call["tool_calls"]] == ["prefix-tool"]
+
+    def test_build_session_turn_unkeyed_output_provides_fallback_model(self, tmp_path: Path):
+        sid = "session-wide-unkeyed-model"
+        store = Store(_cursor_config(tmp_path))
+        store.append_event(
+            session_id=sid,
+            platform="cursor",
+            cwd="/repo",
+            t="assistant_message",
+            data={"text": "unkeyed reply", "model": "claude-4-sonnet"},
+        )
+        stop_seq = store.append_event(
+            session_id=sid,
+            platform="cursor",
+            cwd="/repo",
+            t="turn_stop",
+            data={},
+        )
+        turn = build_session_turn(
+            session_dir_=session_dir(tmp_path, "cursor", sid),
+            session_id=sid,
+            stop_seq=stop_seq,
+        )
+        assert turn is not None
+        assert turn["llm_calls"][0]["model"] == "claude-4-sonnet"
+        assert turn["llm_calls"][0]["provider"] == "anthropic"

@@ -62,6 +62,34 @@ def spawn_detached(
     )
 
 
+def spawn_and_wait(
+    argv: list[str],
+    *,
+    cwd: Path | str | None = None,
+    timeout_s: float = 3.0,
+    stdin: Any = subprocess.DEVNULL,
+    stdout: Any = subprocess.DEVNULL,
+    stderr: Any = subprocess.DEVNULL,
+) -> bool:
+    """Spawn ``argv`` detached and wait up to ``timeout_s`` for a clean exit.
+
+    Returns ``True`` if the child exited with code 0 within ``timeout_s``.
+    If ``timeout_s`` expires, the child is left running in the background and
+    ``False`` is returned without terminating it.
+    """
+    child = spawn_detached(
+        argv,
+        cwd=cwd,
+        stdin=stdin,
+        stdout=stdout,
+        stderr=stderr,
+    )
+    try:
+        return child.wait(timeout=timeout_s) == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
 def _pid_alive_windows(pid: int) -> bool:
     handle = _kernel32.OpenProcess(_PROCESS_SYNCHRONIZE, False, pid)
     if not handle:

@@ -272,3 +272,81 @@ def test_antigravity_provenance_accepts_native_and_rejects_cursor():
     assert (
         foreign_payload_reason({"hook_event_name": "beforeSubmitPrompt"}, "antigravity") is not None
     )
+
+
+@pytest.mark.parametrize("expected", ["claude", "codex", "cursor", "copilot", "antigravity"])
+def test_grok_hook_event_env_marks_payload_foreign_for_non_grok_platforms(expected: str):
+    reason = foreign_payload_reason({}, expected, env={"GROK_HOOK_EVENT": "PreToolUse"})
+
+    assert isinstance(reason, str)
+    assert "GROK_HOOK_EVENT" in reason
+
+
+def test_grok_hook_event_from_os_environ_is_detected(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("GROK_HOOK_EVENT", "Stop")
+
+    reason = foreign_payload_reason({"hook_event_name": "stop"}, "cursor")
+
+    assert isinstance(reason, str)
+    assert "GROK_HOOK_EVENT" in reason
+
+
+def test_grok_is_known_platform_and_accepts_grok_hook_event():
+    assert foreign_payload_reason({}, "grok", env={"GROK_HOOK_EVENT": "PreToolUse"}) is None
+    assert foreign_payload_reason({"hook_event_name": "Stop"}, "grok") is None
+    assert foreign_payload_reason({"cursor_version": "1.0.0"}, "grok") is not None
+
+
+@pytest.mark.parametrize("expected", ["claude", "codex", "cursor", "copilot", "antigravity"])
+def test_empty_grok_hook_event_env_does_not_reject(expected: str):
+    assert foreign_payload_reason({}, expected, env={"GROK_HOOK_EVENT": ""}) is None
+    assert foreign_payload_reason({}, expected, env={"GROK_HOOK_EVENT": "   "}) is None
+
+
+def test_unknown_platform_still_fails_open_with_grok_env():
+    assert foreign_payload_reason({}, "unknown", env={"GROK_HOOK_EVENT": "Stop"}) is None
+
+
+@pytest.mark.parametrize(
+    "event_name",
+    [
+        "session_start",
+        "session_end",
+        "user_prompt_submit",
+        "pre_tool_use",
+        "post_tool_use",
+        "post_tool_use_failure",
+        "notification",
+        "subagent_start",
+        "subagent_stop",
+        "stop",
+        "pre_compact",
+    ],
+)
+def test_grok_accepts_native_snake_case_events(event_name: str):
+    assert foreign_payload_reason({"hook_event_name": event_name}, "grok", env={}) is None
+
+
+def test_grok_accepts_lowercase_event_when_grok_env_set_without_cursor_markers():
+    assert (
+        foreign_payload_reason(
+            {"hook_event_name": "custom_snake_event"},
+            "grok",
+            env={"GROK_HOOK_EVENT": "CustomEvent"},
+        )
+        is None
+    )
+
+
+def test_grok_rejects_cursor_camel_event_without_grok_env_and_rejects_cursor_markers_with_env():
+    reason_camel = foreign_payload_reason({"hook_event_name": "beforeSubmitPrompt"}, "grok", env={})
+    assert isinstance(reason_camel, str)
+    assert "beforeSubmitPrompt" in reason_camel
+
+    reason_marker = foreign_payload_reason(
+        {"hook_event_name": "stop", "cursor_version": "1.0.0"},
+        "grok",
+        env={"GROK_HOOK_EVENT": "Stop"},
+    )
+    assert isinstance(reason_marker, str)
+    assert "cursor_version" in reason_marker
