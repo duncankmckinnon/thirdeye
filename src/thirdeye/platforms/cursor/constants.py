@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 PLATFORM_NAME = "cursor"
@@ -117,12 +118,13 @@ STRIP_KEYS = frozenset(
 )
 
 
-def _is_truthy_env(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes"}
+def _is_truthy_env(environ: Mapping[str, str], name: str) -> bool:
+    return environ.get(name, "").strip().lower() in {"1", "true", "yes"}
 
 
-def is_cloud_hosting() -> bool:
+def is_cloud_hosting(env: Mapping[str, str] | None = None) -> bool:
     """Return True when Cursor Cloud VM hosting is indicated by environment."""
-    if _is_truthy_env("THIRDEYE_CURSOR_CLOUD") or _is_truthy_env("CURSOR_CLOUD"):
+    environ = os.environ if env is None else env
+    if _is_truthy_env(environ, "THIRDEYE_CURSOR_CLOUD") or _is_truthy_env(environ, "CURSOR_CLOUD"):
         return True
-    return os.environ.get("CURSOR_TRACE_HOSTING", "").strip().lower() == "cloud"
+    return environ.get("CURSOR_TRACE_HOSTING", "").strip().lower() == "cloud"
