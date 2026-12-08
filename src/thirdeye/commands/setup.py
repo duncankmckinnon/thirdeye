@@ -9,6 +9,7 @@ from thirdeye.commands import add as add_commands
 from thirdeye.commands import logfire_cmd, skill
 from thirdeye.config import Config
 from thirdeye.logfire_auth import LogfireAuthError
+from thirdeye.platforms.antigravity.install import AntigravityPlatform
 from thirdeye.platforms.base import Platform
 from thirdeye.platforms.codex.install import CodexPlatform
 
@@ -17,6 +18,7 @@ _PLATFORM_LABELS = {
     "codex": "Codex CLI",
     "cursor": "Cursor",
     "copilot": "GitHub Copilot CLI",
+    "antigravity": "Antigravity",
 }
 
 _SKILL_TARGET_LABELS = {
@@ -24,6 +26,14 @@ _SKILL_TARGET_LABELS = {
     skill.CODEX_TARGET: "Codex CLI",
     skill.DEFAULT_TARGET: "shared agent skills",
 }
+
+
+def _skill_target_label(target: Path) -> str:
+    if target in _SKILL_TARGET_LABELS:
+        return _SKILL_TARGET_LABELS[target]
+    if target == skill.antigravity_target():
+        return "Antigravity plugin"
+    return str(target)
 
 
 def _prompt_multiselect(
@@ -79,6 +89,12 @@ def _install_tracing(platform_name: str, platform: Platform | None = None) -> bo
             platform = add_commands._resolve_platform(platform_name, force=True)
     platform.install()
     click.echo(f"  Installed tracing for {platform.display_name}")
+    if isinstance(platform, AntigravityPlatform) and platform.is_disabled_in_config():
+        click.echo(
+            "  Note: the thirdeye plugin is currently disabled in Antigravity config. "
+            "Re-enable it in Antigravity Settings -> Plugins or with "
+            "`agy plugin enable thirdeye`."
+        )
     return True
 
 
@@ -88,6 +104,8 @@ def _skill_targets(platforms: list[str]) -> list[Path]:
         targets.append(skill.CLAUDE_TARGET)
     if "codex" in platforms:
         targets.append(skill.CODEX_TARGET)
+    if "antigravity" in platforms:
+        targets.append(skill.antigravity_target())
     if "cursor" in platforms or not targets:
         targets.append(skill.DEFAULT_TARGET)
     return targets
@@ -111,7 +129,7 @@ def _install_new_skills(platforms: list[str]) -> str:
         if missing:
             missing_by_key[str(target)] = (target, missing)
         elif not any((target / name) in conflicts for name in names):
-            click.echo(f"  {_SKILL_TARGET_LABELS[target]}: already up to date")
+            click.echo(f"  {_skill_target_label(target)}: already up to date")
 
     for path in conflicts:
         click.echo(f"  Skipping {path}: an existing non-thirdeye entry is in the way")
@@ -120,7 +138,7 @@ def _install_new_skills(platforms: list[str]) -> str:
         return "up to date" if not conflicts else "no new skills installed"
 
     choices = [
-        (key, f"{_SKILL_TARGET_LABELS[target]} ({len(missing)} new)")
+        (key, f"{_skill_target_label(target)} ({len(missing)} new)")
         for key, (target, missing) in missing_by_key.items()
     ]
     selected = _prompt_multiselect("Install new skills in", choices, default="all")

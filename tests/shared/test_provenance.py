@@ -261,3 +261,14 @@ def test_copilot_rejects_cursor_only_camel_case_events():
 
 def test_copilot_is_known_platform():
     assert foreign_payload_reason({}, "copilot") is None
+
+
+def test_antigravity_provenance_accepts_native_and_rejects_cursor():
+    assert foreign_payload_reason({"hookEventName": "SessionStart"}, "antigravity") is None
+    assert foreign_payload_reason({"hookEventName": "PreInvocation"}, "antigravity") is None
+    assert foreign_payload_reason({"hookEventName": "PostToolUse"}, "antigravity") is None
+    assert foreign_payload_reason({"hookEventName": "Stop"}, "antigravity") is None
+    assert foreign_payload_reason({"cursor_version": "1.0.0"}, "antigravity") is not None
+    assert (
+        foreign_payload_reason({"hook_event_name": "beforeSubmitPrompt"}, "antigravity") is not None
+    )

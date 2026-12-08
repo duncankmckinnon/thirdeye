@@ -3,6 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from thirdeye.platforms.antigravity.constants import FLAT_EVENTS as AGY_FLAT_EVENTS
+from thirdeye.platforms.antigravity.constants import HOOK_KEY as AGY_HOOK_KEY
+from thirdeye.platforms.antigravity.install import AntigravityPlatform
 from thirdeye.platforms.claude.constants import HOOK_EVENTS
 from thirdeye.platforms.claude.install import ClaudePlatform
 from thirdeye.platforms.codex.constants import HOOKS_JSON_BIN_NAMES
@@ -68,3 +71,22 @@ def test_installed_checks_tolerate_malformed_hook_groups(tmp_path: Path) -> None
         json.dumps({"hooks": {event: [{"hooks": None}] for event in HOOKS_JSON_BIN_NAMES}})
     )
     assert CodexPlatform(config_file=codex_config, hooks_file=codex_hooks).is_installed() is False
+
+
+def test_antigravity_requires_manifest_and_every_hook(tmp_path: Path) -> None:
+    plugin_dir = tmp_path / "plugins" / "thirdeye"
+    platform = AntigravityPlatform(plugin_dir=plugin_dir, config_file=tmp_path / "config.json")
+    assert platform.is_installed() is False
+
+    platform.install()
+    assert platform.is_installed() is True
+
+    hooks_file = plugin_dir / "hooks.json"
+    data = json.loads(hooks_file.read_text(encoding="utf-8"))
+    data[AGY_HOOK_KEY].pop(AGY_FLAT_EVENTS[0])
+    hooks_file.write_text(json.dumps(data), encoding="utf-8")
+    assert platform.is_installed() is False
+
+    platform.install()
+    (plugin_dir / "plugin.json").unlink()
+    assert platform.is_installed() is False

@@ -126,7 +126,7 @@ _TURN_MODEL_ATTRS = ("cursor.subagent.model", "model")
 # the provider the call itself reported; this is only the fallback. An unlisted
 # platform yields nothing rather than a guess. Mirrors the per-call providers
 # the platform capture modules already hardcode.
-_PROVIDER_NAMES = {"claude": "anthropic", "codex": "openai"}
+_PROVIDER_NAMES = {"claude": "anthropic", "codex": "openai", "antigravity": "google"}
 
 # Maps a key in an `UsageDict` to the OTel GenAI semantic-convention attribute
 # it becomes. `UsageDict` is `total=False`, so only keys actually present are

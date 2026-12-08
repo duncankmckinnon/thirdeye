@@ -65,6 +65,27 @@ codex mcp login logfire
 
 Do not install the plugin when the user asked only for MCP access.
 
+## Antigravity
+
+Add `logfire` as a Streamable HTTP server in `~/.gemini/config/mcp_config.json`
+(global) or `<workspace>/.agents/mcp_config.json` (workspace-scoped):
+
+```json
+{
+  "mcpServers": {
+    "logfire": {
+      "url": "https://logfire-us.pydantic.dev/mcp"
+    }
+  }
+}
+```
+
+Substitute the EU or self-hosted endpoint when applicable. Then open
+**Skills & Customizations → MCP Servers** (or **Additional Options (`...`) →
+MCP Servers**), locate `logfire`, and click **Authenticate** to complete the
+browser OAuth flow. Once connected, Antigravity automatically exposes the
+Logfire tools on the next turn.
+
 ## Non-browser or sandboxed authentication
 
 Use this only when OAuth cannot run. Ask the user for a dedicated Logfire API

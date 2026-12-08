@@ -36,6 +36,9 @@ def _fake_resolver(
     )
 
 
+_ALL_PLATFORMS = ("claude", "codex", "cursor", "copilot", "antigravity")
+
+
 def test_setup_appears_in_help() -> None:
     result = CliRunner().invoke(main, ["--help"])
     assert result.exit_code == 0
@@ -45,7 +48,7 @@ def test_setup_appears_in_help() -> None:
 def test_setup_multiselects_agents_skills_and_logfire(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    platforms = {name: _fake_platform(name) for name in ("claude", "codex", "cursor", "copilot")}
+    platforms = {name: _fake_platform(name) for name in _ALL_PLATFORMS}
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: True)
     monkeypatch.setattr(
@@ -73,7 +76,7 @@ def test_setup_multiselects_agents_skills_and_logfire(
 def test_setup_can_skip_agent_and_skill_multiselects(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    platforms = {name: _fake_platform(name) for name in ("claude", "codex", "cursor", "copilot")}
+    platforms = {name: _fake_platform(name) for name in _ALL_PLATFORMS}
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: True)
 
@@ -88,10 +91,7 @@ def test_setup_can_skip_agent_and_skill_multiselects(
 def test_setup_does_not_ask_about_already_configured_agents(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    platforms = {
-        name: _fake_platform(name, installed=True)
-        for name in ("claude", "codex", "cursor", "copilot")
-    }
+    platforms = {name: _fake_platform(name, installed=True) for name in _ALL_PLATFORMS}
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup._install_new_skills", lambda _: "up to date")
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
@@ -112,6 +112,7 @@ def test_setup_installs_only_new_skills(monkeypatch: pytest.MonkeyPatch) -> None
         "codex": _fake_platform("codex"),
         "cursor": _fake_platform("cursor"),
         "copilot": _fake_platform("copilot"),
+        "antigravity": _fake_platform("antigravity"),
     }
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
@@ -139,6 +140,7 @@ def test_setup_offers_to_replace_a_foreign_codex_notifier(
         "codex": codex,
         "cursor": _fake_platform("cursor"),
         "copilot": _fake_platform("copilot"),
+        "antigravity": _fake_platform("antigravity"),
     }
 
     def resolve(name: str, **kwargs: object) -> object:
@@ -172,6 +174,7 @@ def test_setup_preserves_foreign_codex_notifier_when_declined(
         "codex": CodexPlatform(config_file=config_file, hooks_file=hooks_file),
         "cursor": _fake_platform("cursor"),
         "copilot": _fake_platform("copilot"),
+        "antigravity": _fake_platform("antigravity"),
     }
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
@@ -187,10 +190,7 @@ def test_setup_preserves_foreign_codex_notifier_when_declined(
 def test_setup_keeps_existing_logfire_token_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    platforms = {
-        name: _fake_platform(name, installed=True)
-        for name in ("claude", "codex", "cursor", "copilot")
-    }
+    platforms = {name: _fake_platform(name, installed=True) for name in _ALL_PLATFORMS}
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup._install_new_skills", lambda _: "up to date")
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: True)
@@ -205,10 +205,7 @@ def test_setup_keeps_existing_logfire_token_by_default(
 
 
 def test_setup_can_replace_existing_logfire_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    platforms = {
-        name: _fake_platform(name, installed=True)
-        for name in ("claude", "codex", "cursor", "copilot")
-    }
+    platforms = {name: _fake_platform(name, installed=True) for name in _ALL_PLATFORMS}
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup._install_new_skills", lambda _: "up to date")
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: True)
@@ -224,7 +221,7 @@ def test_setup_can_replace_existing_logfire_token(monkeypatch: pytest.MonkeyPatc
 
 
 def test_setup_surfaces_logfire_auth_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    platforms = {name: _fake_platform(name) for name in ("claude", "codex", "cursor", "copilot")}
+    platforms = {name: _fake_platform(name) for name in _ALL_PLATFORMS}
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: True)
     monkeypatch.setattr(
@@ -242,10 +239,7 @@ def test_setup_surfaces_logfire_auth_failure(monkeypatch: pytest.MonkeyPatch) ->
 def test_setup_can_enable_an_existing_disabled_logfire_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    platforms = {
-        name: _fake_platform(name, installed=True)
-        for name in ("claude", "codex", "cursor", "copilot")
-    }
+    platforms = {name: _fake_platform(name, installed=True) for name in _ALL_PLATFORMS}
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup._install_new_skills", lambda _: "up to date")
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: True)
@@ -279,7 +273,7 @@ def test_skill_targets_follow_configured_agents(platforms: list[str], targets: l
 
 
 def test_setup_can_install_copilot_tracing(monkeypatch: pytest.MonkeyPatch) -> None:
-    platforms = {name: _fake_platform(name) for name in ("claude", "codex", "cursor", "copilot")}
+    platforms = {name: _fake_platform(name) for name in _ALL_PLATFORMS}
     platforms["copilot"].display_name = "GitHub Copilot CLI"
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
@@ -290,3 +284,22 @@ def test_setup_can_install_copilot_tracing(monkeypatch: pytest.MonkeyPatch) -> N
     platforms["copilot"].install.assert_called_once()
     platforms["claude"].install.assert_not_called()
     assert "Installed tracing for GitHub Copilot CLI" in result.output
+
+
+def test_setup_can_install_antigravity_tracing_and_plugin_skills(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from thirdeye.commands import skill
+
+    platforms = {name: _fake_platform(name) for name in _ALL_PLATFORMS}
+    platforms["antigravity"].display_name = "Antigravity"
+    _fake_resolver(monkeypatch, platforms)
+    monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
+
+    result = CliRunner().invoke(main, ["setup"], input="5\nall\n")
+
+    assert result.exit_code == 0, result.output
+    platforms["antigravity"].install.assert_called_once()
+    assert "Installed tracing for Antigravity" in result.output
+    assert "Antigravity plugin" in result.output
+    assert (skill.antigravity_target() / "use-thirdeye").is_symlink()

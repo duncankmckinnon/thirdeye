@@ -7,6 +7,7 @@ from click.testing import CliRunner
 
 from thirdeye.cli import main
 from thirdeye.commands.add import PLATFORMS, find_orphaned_hooks
+from thirdeye.platforms.antigravity.install import AntigravityPlatform
 from thirdeye.platforms.claude.install import ClaudePlatform
 from thirdeye.platforms.codex.install import CodexPlatform
 from thirdeye.platforms.copilot.install import CopilotPlatform
@@ -75,7 +76,7 @@ def test_add_requires_platform():
 def test_add_requires_platform_lists_all_supported_flags():
     r = CliRunner().invoke(main, ["add"])
     assert r.exit_code != 0
-    for flag in ("--claude", "--codex", "--cursor", "--copilot"):
+    for flag in ("--claude", "--codex", "--cursor", "--copilot", "--antigravity"):
         assert flag in r.output
 
 
@@ -88,7 +89,7 @@ def test_remove_requires_platform():
 def test_remove_requires_platform_lists_all_supported_flags():
     r = CliRunner().invoke(main, ["remove"])
     assert r.exit_code != 0
-    for flag in ("--claude", "--codex", "--cursor", "--copilot"):
+    for flag in ("--claude", "--codex", "--cursor", "--copilot", "--antigravity"):
         assert flag in r.output
 
 
@@ -241,7 +242,7 @@ def test_ingest_still_works(tmp_path: Path):
 
 
 def test_platforms_dict_is_exactly_supported_platforms():
-    assert set(PLATFORMS) == {"claude", "codex", "cursor", "copilot"}
+    assert set(PLATFORMS) == {"claude", "codex", "cursor", "copilot", "antigravity"}
 
 
 def test_platforms_dict_has_claude():
@@ -408,6 +409,7 @@ def test_list_shows_supported_platforms(monkeypatch):
     assert "gemini" not in r.output
     assert "cursor" in r.output
     assert "copilot" in r.output
+    assert "antigravity" in r.output
 
 
 # -- install (add --copilot) ---------------------------------------------------
@@ -449,6 +451,47 @@ def test_remove_copilot_calls_uninstall(monkeypatch):
     assert r.exit_code == 0, r.output
     mock_cls.assert_called_once()
     mock_platform.uninstall.assert_called_once()
+
+
+# -- install (add --antigravity) -----------------------------------------------
+
+
+def test_add_antigravity_writes_plugin(tmp_path: Path, monkeypatch):
+    plugin_dir = tmp_path / "plugins" / "thirdeye"
+    config_file = tmp_path / "config.json"
+    platform = AntigravityPlatform(plugin_dir=plugin_dir, config_file=config_file)
+    monkeypatch.setitem(PLATFORMS, "antigravity", lambda: platform)
+    r = CliRunner().invoke(main, ["add", "--antigravity"])
+    assert r.exit_code == 0, r.output
+    assert (plugin_dir / "plugin.json").is_file()
+    assert (plugin_dir / "hooks.json").is_file()
+    assert "Installed tracing for Antigravity" in r.output
+
+
+def test_add_antigravity_warns_when_plugin_disabled_in_config(tmp_path: Path, monkeypatch):
+    plugin_dir = tmp_path / "plugins" / "thirdeye"
+    config_file = tmp_path / "config.json"
+    config_file.write_text(
+        json.dumps({"plugins": {"thirdeye": {"enabled": False}}}), encoding="utf-8"
+    )
+    platform = AntigravityPlatform(plugin_dir=plugin_dir, config_file=config_file)
+    monkeypatch.setitem(PLATFORMS, "antigravity", lambda: platform)
+    r = CliRunner().invoke(main, ["add", "--antigravity"])
+    assert r.exit_code == 0, r.output
+    assert "disabled in Antigravity config" in r.output
+
+
+def test_remove_antigravity_removes_plugin(tmp_path: Path, monkeypatch):
+    plugin_dir = tmp_path / "plugins" / "thirdeye"
+    config_file = tmp_path / "config.json"
+    platform = AntigravityPlatform(plugin_dir=plugin_dir, config_file=config_file)
+    monkeypatch.setitem(PLATFORMS, "antigravity", lambda: platform)
+    runner = CliRunner()
+    runner.invoke(main, ["add", "--antigravity"])
+    r = runner.invoke(main, ["remove", "--antigravity"])
+    assert r.exit_code == 0, r.output
+    assert "Removed tracing for Antigravity" in r.output
+    assert not (plugin_dir / "hooks.json").exists()
 
 
 # -- find_orphaned_hooks -------------------------------------------------------
