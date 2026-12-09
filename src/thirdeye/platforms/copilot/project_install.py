@@ -36,6 +36,9 @@ PROJECT_SHIM_REL = Path(".github") / HOOKS_DIRECTORY_NAME / "thirdeye_hook.sh"
 PROJECT_WORKFLOW_REL = Path(".github") / "workflows" / "copilot-setup-steps.yml"
 _WORKFLOW_MARKER = "# managed-by: thirdeye"
 
+_CLOUD_FLUSH_TIMEOUT_S = 15
+_CLOUD_FLUSH_EVENTS = frozenset({"agentStop", "sessionEnd"})
+
 _SHIM_SCRIPT = """#!/bin/sh
 # Fail-open thirdeye Copilot Cloud and repository hook wrapper.
 set +e
@@ -46,7 +49,7 @@ elif [ -x "$HOME/.local/bin/thirdeye-copilot-hook" ]; then
     BIN="$HOME/.local/bin/thirdeye-copilot-hook"
 fi
 if [ -n "$BIN" ]; then
-    "$BIN" --project "$1" >/dev/null 2>&1 || true
+    "$BIN" --project ${1:+"$1"} >/dev/null 2>&1 || true
 else
     cat >/dev/null 2>&1 || true
 fi
@@ -186,11 +189,12 @@ def install_project_hooks(
     shim_cmd_base = PROJECT_SHIM_REL.as_posix()
     for event in PROJECT_HOOK_EVENTS:
         entries = list(hooks_section.get(event) or [])
+        timeout_s = _CLOUD_FLUSH_TIMEOUT_S if event in _CLOUD_FLUSH_EVENTS else HOOK_TIMEOUT_S
         entries.append(
             {
                 "type": "command",
                 "bash": f"{shim_cmd_base} {event}",
-                "timeoutSec": HOOK_TIMEOUT_S,
+                "timeoutSec": timeout_s,
             }
         )
         hooks_section[event] = entries

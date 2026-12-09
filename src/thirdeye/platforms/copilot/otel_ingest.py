@@ -6,6 +6,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -327,6 +328,21 @@ def _parse_json_list_attr(attrs: dict[str, Any], *keys: str) -> list[dict[str, A
     return []
 
 
+def _normalize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    for msg in messages:
+        if "parts" in msg and isinstance(msg.get("parts"), list):
+            normalized.append(msg)
+            continue
+        content = msg.get("content")
+        role = msg.get("role") or "assistant"
+        if isinstance(content, str) and content:
+            normalized.append({"role": role, "parts": [{"type": "text", "content": content}]})
+        else:
+            normalized.append(msg)
+    return normalized
+
+
 def _extract_message_text(messages: list[dict[str, Any]]) -> str:
     parts_text: list[str] = []
     for msg in messages:
@@ -468,27 +484,31 @@ def _build_turn_from_spans(
         parent = ts["parent_span_id"]
         if parent and parent in chat_ids:
             tools_by_parent[parent].append(tool_dict)
+        elif chat_spans:
+            preceding = [cs for cs in chat_spans if cs["start_ts"] <= ts["start_ts"]]
+            chosen = preceding[-1] if preceding else chat_spans[0]
+            chosen_key = chosen["span_id"] or f"chat-idx-{chat_spans.index(chosen)}"
+            tools_by_parent[chosen_key].append(tool_dict)
         else:
             unparented_tools.append(tool_dict)
 
     llm_calls: list[LlmCallSpanDict] = []
     usage_entries: list[dict[str, Any]] = []
-    for cs in chat_spans:
+    for idx, cs in enumerate(chat_spans):
         c_attrs = cs["attributes"]
         model = _str_attr(c_attrs, "gen_ai.response.model", "gen_ai.request.model") or "unknown"
         provider = _str_attr(c_attrs, "gen_ai.provider.name", "gen_ai.system") or "copilot"
-        input_msgs = _parse_json_list_attr(
-            c_attrs, "gen_ai.input.messages"
-        ) or _messages_from_events(cs["events"], role="user")
-        output_msgs = _parse_json_list_attr(
-            c_attrs, "gen_ai.output.messages"
-        ) or _messages_from_events(cs["events"], role="assistant")
+        input_msgs = _normalize_messages(
+            _parse_json_list_attr(c_attrs, "gen_ai.input.messages")
+            or _messages_from_events(cs["events"], role="user")
+        )
+        output_msgs = _normalize_messages(
+            _parse_json_list_attr(c_attrs, "gen_ai.output.messages")
+            or _messages_from_events(cs["events"], role="assistant")
+        )
         usage = _build_usage_dict(c_attrs)
         call_id = cs["span_id"] or f"chat-{len(llm_calls)}"
-        attached_tools = list(tools_by_parent.get(cs["span_id"], []))
-        if not llm_calls and unparented_tools and len(chat_spans) == 1:
-            attached_tools.extend(unparented_tools)
-            unparented_tools = []
+        attached_tools = list(tools_by_parent.get(cs["span_id"] or f"chat-idx-{idx}", []))
         llm_call: LlmCallSpanDict = {
             "call_id": call_id,
             "provider": provider,
@@ -505,6 +525,7 @@ def _build_turn_from_spans(
         if usage.get("input_tokens") is not None or usage.get("output_tokens") is not None:
             usage_entries.append(
                 {
+                    "span_id": cs["span_id"],
                     "call_id": call_id,
                     "ts": cs["end_ts"],
                     "provider_name": provider,
@@ -575,19 +596,41 @@ def _build_turn_from_spans(
     return turn, usage_entries, cwd
 
 
+def _trace_is_ready(
+    spans: list[dict[str, Any]],
+    *,
+    updated_at: float,
+    now: float,
+    flush_pending: bool,
+    pending_idle_s: float,
+) -> bool:
+    if flush_pending or (now - updated_at >= pending_idle_s):
+        return True
+    if any(_span_kind(s) == "agent" for s in spans):
+        return True
+    return all(not s.get("parent_span_id") for s in spans)
+
+
 def ingest_vscode_otel_file(
     config: Config,
     outfile: Path | None = None,
     *,
     export: bool = True,
+    flush_pending: bool = False,
+    pending_idle_s: float = 15.0,
 ) -> dict[str, Any]:
-    """Read new OTel JSONL spans from VS Code, record local sessions, and export turns."""
+    """Read new OTel JSONL spans from VS Code, record local sessions, and export complete turns."""
 
     target = outfile or configured_vscode_otel_outfile(config)
     state = _load_ingest_state(config.root)
     files_state: dict[str, Any] = dict(state.get("files") or {})
     seen_list: list[str] = list(state.get("seen_span_keys") or [])
     seen_set = set(seen_list)
+    pending_traces: dict[str, Any] = (
+        dict(state.get("pending_traces") or {})
+        if isinstance(state.get("pending_traces"), dict)
+        else {}
+    )
 
     key = str(target)
     file_entry = files_state.get(key) or {}
@@ -605,19 +648,7 @@ def ingest_vscode_otel_file(
         file_id=prior_file_id,
     )
 
-    if not records:
-        if next_file_id is not None:
-            files_state[key] = {"offset": next_offset, "file_id": list(next_file_id)}
-            state["files"] = files_state
-            _save_ingest_state(config.root, state)
-        return {
-            "outfile": str(target),
-            "spans_read": 0,
-            "turns_exported": 0,
-            "usage_rows": 0,
-            "sessions": [],
-        }
-
+    now = time.time()
     raw_spans: list[dict[str, Any]] = []
     for record in records:
         raw_spans.extend(extract_spans(record))
@@ -632,82 +663,135 @@ def ingest_vscode_otel_file(
         seen_list.append(dedup_key)
         fresh_spans.append(span)
 
-    grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    for span in fresh_spans:
-        sid = _session_id_for_span(span)
-        trace_id = span["trace_id"] or span["span_id"] or f"span-{span['start_ts']}"
-        grouped[(sid, trace_id)].append(span)
-
     store = Store(config)
-    turns_exported = 0
     usage_rows_written = 0
     touched_sessions: list[str] = []
 
-    by_session: dict[str, list[tuple[str, list[dict[str, Any]]]]] = defaultdict(list)
-    for (sid, trace_id), group in grouped.items():
-        by_session[sid].append((trace_id, group))
+    fresh_by_session: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for span in fresh_spans:
+        sid = _session_id_for_span(span)
+        fresh_by_session[sid].append(span)
 
-    for sid, trace_groups in by_session.items():
+    for sid, session_spans in fresh_by_session.items():
         touched_sessions.append(sid)
         session_path = session_dir(config.root, PLATFORM_NAME, sid)
         first_cwd = ""
-        built: list[tuple[TurnSpanDict, list[dict[str, Any]], str, list[dict[str, Any]]]] = []
-        for trace_id, group in trace_groups:
-            turn, usage_entries, cwd = _build_turn_from_spans(trace_id, group)
-            if not first_cwd and cwd:
+        for span in session_spans:
+            cwd = _str_attr(span["attributes"], "copilot.workspace_folder", "workspace.path", "cwd")
+            if cwd:
                 first_cwd = cwd
-            built.append((turn, usage_entries, cwd, group))
+                break
 
         writer = store.open_session(sid, platform=PLATFORM_NAME, cwd=first_cwd or "")
-        tag_seq = 0
+        span_seq: dict[str, int] = {}
+        last_seq = 0
         new_usage_rows: list[UsageRow] = []
         try:
-            for _turn, usage_entries, _cwd, group in built:
-                for span in group:
-                    seq = writer.append(
-                        "copilot_vscode_otel_span",
-                        data=span,
-                        ts=span["end_ts"] or span["start_ts"],
-                    )
-                    tag_seq = seq
-                for entry in usage_entries:
-                    new_usage_rows.append(
-                        UsageRow(
-                            session_id=sid,
-                            seq=tag_seq,
-                            call_id=entry["call_id"],
-                            ts=entry["ts"],
-                            platform=PLATFORM_NAME,
-                            provider_name=entry["provider_name"],
-                            response_model=entry["response_model"],
-                            input_tokens=entry["input_tokens"],
-                            output_tokens=entry["output_tokens"],
-                            cache_read_input_tokens=entry["cache_read_input_tokens"],
-                            cache_creation_input_tokens=entry["cache_creation_input_tokens"],
-                            reasoning_output_tokens=entry["reasoning_output_tokens"],
-                        )
-                    )
+            for span in session_spans:
+                seq = writer.append(
+                    "copilot_vscode_otel_span",
+                    data=span,
+                    ts=span["end_ts"] or span["start_ts"],
+                )
+                last_seq = seq
+                if span.get("span_id"):
+                    span_seq[str(span["span_id"])] = seq
         finally:
             writer.close()
 
         tag_store = TagStore(session_path)
         if "vscode" not in tag_store.unique_tags():
             tag_store.add(0, "vscode", source="auto")
+
+        # Record usage rows immediately against each chat span's exact seq.
+        for span in session_spans:
+            if _span_kind(span) != "chat":
+                continue
+            attrs = span["attributes"]
+            usage = _build_usage_dict(attrs)
+            if usage.get("input_tokens") is None and usage.get("output_tokens") is None:
+                continue
+            model = _str_attr(attrs, "gen_ai.response.model", "gen_ai.request.model") or "unknown"
+            provider = _str_attr(attrs, "gen_ai.provider.name", "gen_ai.system") or "copilot"
+            call_id = str(span.get("span_id") or f"chat-{span['start_ts']}")
+            seq = span_seq.get(call_id, last_seq)
+            new_usage_rows.append(
+                UsageRow(
+                    session_id=sid,
+                    seq=seq,
+                    call_id=call_id,
+                    ts=span["end_ts"],
+                    platform=PLATFORM_NAME,
+                    provider_name=provider,
+                    response_model=model,
+                    input_tokens=int(usage.get("input_tokens") or 0),
+                    output_tokens=int(usage.get("output_tokens") or 0),
+                    cache_read_input_tokens=usage.get("cache_read_input_tokens"),
+                    cache_creation_input_tokens=usage.get("cache_creation_input_tokens"),
+                    reasoning_output_tokens=usage.get("reasoning_output_tokens"),
+                )
+            )
+            usage_rows_written += 1
+
         if new_usage_rows:
             UsageStore(session_path).append(new_usage_rows)
-            usage_rows_written += len(new_usage_rows)
 
+        for span in session_spans:
+            trace_id = span["trace_id"] or span["span_id"] or f"span-{span['start_ts']}"
+            tkey = f"{sid}|{trace_id}"
+            existing = pending_traces.get(tkey)
+            if isinstance(existing, dict) and isinstance(existing.get("spans"), list):
+                existing["spans"].append(span)
+                existing["updated_at"] = now
+                if first_cwd and not existing.get("cwd"):
+                    existing["cwd"] = first_cwd
+            else:
+                pending_traces[tkey] = {
+                    "sid": sid,
+                    "trace_id": trace_id,
+                    "cwd": first_cwd,
+                    "spans": [span],
+                    "updated_at": now,
+                }
+
+    can_export = bool(export and config.logfire.enabled and config.logfire.token)
+    turns_exported = 0
+    ready_keys: list[str] = []
+    for tkey, entry in list(pending_traces.items()):
+        if not isinstance(entry, dict) or not isinstance(entry.get("spans"), list):
+            ready_keys.append(tkey)
+            continue
+        spans_group = entry["spans"]
+        updated_at = float(entry.get("updated_at") or now)
+        if not _trace_is_ready(
+            spans_group,
+            updated_at=updated_at,
+            now=now,
+            flush_pending=flush_pending,
+            pending_idle_s=pending_idle_s,
+        ):
+            continue
+        ready_keys.append(tkey)
+        sid = str(entry.get("sid") or "")
+        trace_id = str(entry.get("trace_id") or "")
+        if not sid or not spans_group:
+            continue
+        turn, _usage_entries, turn_cwd = _build_turn_from_spans(trace_id, spans_group)
         if export:
-            for turn, _usage_entries, cwd, _group in built:
-                otel_export.export_turn(
-                    config,
-                    session_path,
-                    sid,
-                    PLATFORM_NAME,
-                    cwd or first_cwd or "",
-                    turn,
-                )
+            session_path = session_dir(config.root, PLATFORM_NAME, sid)
+            otel_export.export_turn(
+                config,
+                session_path,
+                sid,
+                PLATFORM_NAME,
+                turn_cwd or str(entry.get("cwd") or ""),
+                turn,
+            )
+            if can_export:
                 turns_exported += 1
+
+    for tkey in ready_keys:
+        pending_traces.pop(tkey, None)
 
     if len(seen_list) > _MAX_SEEN_IDS:
         seen_list = seen_list[-_MAX_SEEN_IDS:]
@@ -716,12 +800,14 @@ def ingest_vscode_otel_file(
         files_state[key] = {"offset": next_offset, "file_id": list(next_file_id)}
     state["files"] = files_state
     state["seen_span_keys"] = seen_list
+    state["pending_traces"] = pending_traces
     _save_ingest_state(config.root, state)
 
     return {
         "outfile": str(target),
         "spans_read": len(fresh_spans),
         "turns_exported": turns_exported,
+        "pending_traces": len(pending_traces),
         "usage_rows": usage_rows_written,
         "sessions": sorted(set(touched_sessions)),
     }

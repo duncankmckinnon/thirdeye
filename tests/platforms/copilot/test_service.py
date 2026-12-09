@@ -62,6 +62,12 @@ def test_build_copilot_watch_spec_and_lifecycle(
     assert "copilot" in spec.argv and "watch" in spec.argv and "--service" in spec.argv
     assert "--interval" in spec.argv and "3.0" in spec.argv
 
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "custom-copilot"))
+    monkeypatch.setenv("COPILOT_OTEL_FILE_PATH", str(tmp_path / "custom-otel.jsonl"))
+    spec_with_env = copilot_service.build_copilot_watch_spec(config)
+    assert spec_with_env.env["COPILOT_HOME"] == str(tmp_path / "custom-copilot")
+    assert spec_with_env.env["COPILOT_OTEL_FILE_PATH"] == str(tmp_path / "custom-otel.jsonl")
+
     status = copilot_service.install_copilot_watch_service(config, interval=3.0)
     assert status.installed is True
     assert status.running is True
@@ -72,6 +78,22 @@ def test_build_copilot_watch_spec_and_lifecycle(
 
     copilot_service.uninstall_copilot_watch_service(config)
     assert len(uninstalled_specs) == 1
+
+
+def test_foreground_watch_with_otel_file_enables_ingest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "thirdeye.commands.copilot.watch_loop",
+        lambda _cfg, _paths, **kwargs: calls.append(kwargs),
+    )
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path))
+    otel_file = tmp_path / "vs.jsonl"
+    res = CliRunner().invoke(main, ["copilot", "watch", "--otel-file", str(otel_file)])
+    assert res.exit_code == 0, res.output
+    assert calls and calls[0].get("ingest_vscode_otel") is True
+    assert calls[0].get("otel_file") == otel_file
 
 
 def test_single_instance_lock_blocks_second_owner() -> None:

@@ -197,6 +197,7 @@ def _finalize_turn(
         "interaction_id": state["interaction"],
         "agent_id": state["agent_id"],
         "copilot.source": "hook_only",
+        "source_ids": list(state["source_ids"]),
     }
     if state.get("agent_name"):
         attrs["agent_name"] = state["agent_name"]
@@ -435,13 +436,14 @@ def build_hook_only_turns(
             explicit_id = _tool_call_id(hp)
             matched: dict[str, Any] | None = None
             if explicit_id is not None:
-                for idx in range(len(target["tools_open"]) - 1, -1, -1):
+                for idx in range(len(target["tools_open"])):
                     if target["tools_open"][idx]["tool_call_id"] == explicit_id:
                         matched = target["tools_open"].pop(idx)
                         break
-            if matched is None:
-                for idx in range(len(target["tools_open"]) - 1, -1, -1):
-                    if target["tools_open"][idx]["name"] == tname:
+            else:
+                for idx in range(len(target["tools_open"])):
+                    candidate = target["tools_open"][idx]
+                    if candidate["name"] == tname and not candidate.get("explicit_id"):
                         matched = target["tools_open"].pop(idx)
                         break
             if matched is None:
@@ -477,6 +479,23 @@ def build_hook_only_turns(
             active_turn["compaction_count"] += 1
         elif event == "errorOccurred":
             target["errored"] = True
+        elif event == "agentStop" and child_agent_id is not None:
+            for idx in range(len(active_turn["subagents_open"]) - 1, -1, -1):
+                if active_turn["subagents_open"][idx]["agent_id"] == child_agent_id:
+                    child_state = active_turn["subagents_open"].pop(idx)
+                    child_state["source_ids"].append(record["source_id"])
+                    if observed_model and not child_state.get("model"):
+                        child_state["model"] = observed_model
+                    child_status: TurnStatus = "errored" if child_state["errored"] else "completed"
+                    active_turn["subagents_done"].append(
+                        _finalize_turn(
+                            child_state,
+                            end_ts=ts,
+                            status=child_status,
+                            output_message=_first_str(hp, _OUTPUT_KEYS),
+                        )
+                    )
+                    break
         elif event in {"agentStop", "sessionEnd"}:
             status: TurnStatus = "errored" if active_turn["errored"] else "completed"
             completed_turns.append(

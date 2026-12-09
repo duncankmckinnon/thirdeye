@@ -26,7 +26,6 @@ from thirdeye.usage.errlog import log_capture_error
 from .capture import record_hook
 from .constants import CLI_HOOK_EVENT_ALIASES, PLATFORM_NAME, is_cloud_hosting
 from .followup import nonblocking_archive_lock, schedule_followup
-from .hook_payload import parse_hook  # noqa: F401
 from .identity import resolve_sources, stored_session_id
 from .runtime import reconcile_session
 from .types import SourcePaths
@@ -191,18 +190,25 @@ def _schedule(config: Config, paths: SourcePaths, native_id: str) -> None:
 
 
 def _flush_cloud_sync(config: Config, paths: SourcePaths, native_id: str) -> None:
-    previous = os.environ.get("THIRDEYE_OTEL_SYNC")
+    previous_sync = os.environ.get("THIRDEYE_OTEL_SYNC")
+    previous_timeout = os.environ.get("THIRDEYE_OTEL_SYNC_TIMEOUT_MS")
     os.environ["THIRDEYE_OTEL_SYNC"] = "1"
+    if not previous_timeout:
+        os.environ["THIRDEYE_OTEL_SYNC_TIMEOUT_MS"] = "10000"
     try:
         with nonblocking_archive_lock():
-            reconcile_session(config, paths, native_id, export=True)
+            reconcile_session(config, paths, native_id, export=True, include_history=True)
     except Exception as exc:
         _log(config, "copilot_cloud_flush", exc, native_id)
     finally:
-        if previous is None:
+        if previous_sync is None:
             os.environ.pop("THIRDEYE_OTEL_SYNC", None)
         else:
-            os.environ["THIRDEYE_OTEL_SYNC"] = previous
+            os.environ["THIRDEYE_OTEL_SYNC"] = previous_sync
+        if previous_timeout is None:
+            os.environ.pop("THIRDEYE_OTEL_SYNC_TIMEOUT_MS", None)
+        else:
+            os.environ["THIRDEYE_OTEL_SYNC_TIMEOUT_MS"] = previous_timeout
 
 
 def main() -> None:

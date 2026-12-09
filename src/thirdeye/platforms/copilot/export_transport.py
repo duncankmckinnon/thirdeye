@@ -190,7 +190,13 @@ def queue_turn(
                 "turn": turn,
             },
         )
-        otel_export._spawn(path)
+        otel_export._spawn_terminal(
+            path,
+            config=config,
+            phase="copilot_turn_export_spawn",
+            platform="copilot",
+            session_id=session_id,
+        )
         return True
     except Exception as exc:
         log_capture_error(

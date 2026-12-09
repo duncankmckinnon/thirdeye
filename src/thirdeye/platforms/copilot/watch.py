@@ -187,6 +187,7 @@ def watch(
         raise ValueError("interval must be a finite number of seconds, at least 0.1")
 
     active_config = config
+    should_ingest_otel = bool(ingest_vscode_otel or otel_file is not None)
     try:
         # Take the baseline before the initial drain.  A source can append
         # while that bounded drain is running; comparing its post-drain stamp
@@ -196,7 +197,7 @@ def watch(
         # Activation replays retained V1 evidence, including sessions whose
         # transcript/database was removed after capture.
         reconcile_archived_sessions(active_config, paths, export=True)
-        if ingest_vscode_otel:
+        if should_ingest_otel:
             _poll_vscode_otel(active_config, otel_file)
         retry = set(previous["sessions"]) if _result_needs_retry(initial, present=True) else set()
         while not (stop_event is not None and stop_event.is_set()):
@@ -220,7 +221,7 @@ def watch(
                 if _result_needs_retry(result, present=native_id in current["sessions"]):
                     retry.add(native_id)
             previous = current
-            if ingest_vscode_otel:
+            if should_ingest_otel:
                 _poll_vscode_otel(active_config, otel_file)
     except KeyboardInterrupt:
         # A foreground CLI command treats Ctrl-C as ordinary termination.

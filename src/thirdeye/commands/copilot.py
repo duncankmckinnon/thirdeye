@@ -479,7 +479,13 @@ def watch_cmd(
     )
     try:
         if otel_file is not None:
-            watch_loop(config, paths, interval=interval, otel_file=otel_file)
+            watch_loop(
+                config,
+                paths,
+                interval=interval,
+                ingest_vscode_otel=True,
+                otel_file=otel_file,
+            )
         else:
             watch_loop(config, paths, interval=interval)
     except KeyboardInterrupt:
@@ -544,22 +550,34 @@ def status_cmd(source_home: Path | None, as_json: bool) -> None:
     is_flag=True,
     help="Also configure VS Code Copilot Chat OTel file export.",
 )
+@click.option(
+    "--otel-file",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Optional custom JSONL path for VS Code Copilot OTel file export.",
+)
 @click.option("--json", "as_json", is_flag=True, help="Output structured JSON.")
 def enable_cmd(
     interval: float,
     source_home: Path | None,
     with_vscode: bool,
+    otel_file: Path | None,
     as_json: bool,
 ) -> None:
     config = Config.load()
     vscode_result: dict[str, Any] | None = None
     if with_vscode:
         try:
-            vscode_result = install_vscode_otel(config)
+            vscode_result = install_vscode_otel(config, outfile=otel_file)
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             raise click.ClickException(f"failed to configure VS Code OTel: {exc}") from exc
     try:
-        svc = install_copilot_watch_service(config, interval=interval, source_home=source_home)
+        svc = install_copilot_watch_service(
+            config,
+            interval=interval,
+            source_home=source_home,
+            otel_file=otel_file,
+        )
     except (ServiceError, OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
     payload = {
@@ -656,7 +674,7 @@ def vscode_remove_cmd(settings_path: Path | None, variant: str, as_json: bool) -
 @click.option("--json", "as_json", is_flag=True, help="Output structured JSON.")
 def vscode_sync_cmd(outfile: Path | None, no_export: bool, as_json: bool) -> None:
     config = Config.load()
-    res = ingest_vscode_otel_file(config, outfile, export=not no_export)
+    res = ingest_vscode_otel_file(config, outfile, export=not no_export, flush_pending=True)
     if as_json:
         click.echo(json.dumps(res, indent=2))
     else:

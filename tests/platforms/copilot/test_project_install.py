@@ -9,7 +9,6 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
 
 import pytest
 from click.testing import CliRunner
@@ -41,9 +40,12 @@ def test_install_status_and_uninstall_project_hooks(tmp_path: Path) -> None:
     doc = json.loads((hooks_dir / "thirdeye.json").read_text(encoding="utf-8"))
     assert doc["version"] == 1
     for event in PROJECT_HOOK_EVENTS:
-        assert any(
-            ".github/hooks/thirdeye_hook.sh" in e.get("bash", "") for e in doc["hooks"][event]
-        )
+        entries = doc["hooks"][event]
+        assert any(".github/hooks/thirdeye_hook.sh" in e.get("bash", "") for e in entries)
+        if event in {"agentStop", "sessionEnd"}:
+            assert any(e.get("timeoutSec") == 15 for e in entries)
+        else:
+            assert any(e.get("timeoutSec") == 5 for e in entries)
     assert custom_hook in doc["hooks"]["preToolUse"]
 
     shim = hooks_dir / "thirdeye_hook.sh"
@@ -131,46 +133,87 @@ def test_should_skip_project_hook_behavior(tmp_path: Path) -> None:
 def test_cloud_hook_tags_cloud_and_flushes_sync(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    recorded: list[tuple[str, dict[str, Any]]] = []
-    tagged: list[tuple[str, ...]] = []
-    flushed: list[str] = []
+    from thirdeye import otel_export
+    from thirdeye.config import Config
+    from thirdeye.paths import session_dir
+    from thirdeye.platforms.copilot import export_transport
+    from thirdeye.platforms.copilot.identity import resolve_sources, stored_session_id
+    from thirdeye.tags import TagStore
 
+    copilot_home = tmp_path / "copilot_home"
+    copilot_home.mkdir()
+    monkeypatch.setenv("COPILOT_HOME", str(copilot_home))
     monkeypatch.setenv("THIRDEYE_COPILOT_CLOUD", "1")
+    monkeypatch.setenv("THIRDEYE_LOGFIRE_TOKEN", "pylf_v1_test_token")
+
+    sync_waits: list[tuple[list[str], float]] = []
     monkeypatch.setattr(
-        hooks_mod, "resolve_sources", lambda: {"home": str(tmp_path), "source_key": "k"}
+        otel_export.proc,
+        "spawn_and_wait",
+        lambda argv, *, timeout_s: (sync_waits.append((list(argv), timeout_s)), True)[1],
     )
     monkeypatch.setattr(
-        hooks_mod,
-        "record_hook",
-        lambda _cfg, _paths, event, payload, _ctx: recorded.append((event, payload)),
-    )
-    monkeypatch.setattr(
-        hooks_mod,
-        "_tag_observation",
-        lambda *_a, extra_tags=(), **_kw: tagged.append(extra_tags),
-    )
-    monkeypatch.setattr(
-        hooks_mod,
-        "reconcile_session",
-        lambda _cfg, _paths, native_id, *, export=False: flushed.append(
-            f"{native_id}:{os.environ.get('THIRDEYE_OTEL_SYNC')}:{export}"
+        otel_export,
+        "_spawn",
+        lambda *_a, **_kw: pytest.fail(
+            "cloud flush must use spawn_and_wait instead of detached spawn"
         ),
     )
+    monkeypatch.setattr(
+        export_transport.otel_export,
+        "_spawn_terminal",
+        otel_export._spawn_terminal,
+    )
 
+    monkeypatch.setattr(sys, "argv", ["thirdeye-copilot-hook", "--project", "userPromptSubmitted"])
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps(
+                {
+                    "sessionId": "cloud-s1",
+                    "cwd": str(tmp_path),
+                    "timestamp": 1789060100000,
+                    "prompt": "Run task",
+                }
+            )
+        ),
+    )
+    hooks_mod.main()
+
+    # On stop, disallow followup detached scheduling too and assert synchronous flush runs.
+    monkeypatch.setattr(
+        otel_export.proc,
+        "spawn_detached",
+        lambda *_a, **_kw: pytest.fail("cloud stop must flush synchronously"),
+    )
     monkeypatch.setattr(sys, "argv", ["thirdeye-copilot-hook", "--project", "agentStop"])
     monkeypatch.setattr(
         sys,
         "stdin",
         io.StringIO(
-            json.dumps({"sessionId": "cloud-s1", "cwd": str(tmp_path), "timestamp": 1789060100000})
+            json.dumps(
+                {
+                    "sessionId": "cloud-s1",
+                    "cwd": str(tmp_path),
+                    "timestamp": 1789060105000,
+                    "last_assistant_message": "Done",
+                }
+            )
         ),
     )
     hooks_mod.main()
 
-    assert recorded[0][0] == "agentStop"
-    assert tagged == [("cloud",)]
-    assert flushed == ["cloud-s1:1:True"]
+    assert len(sync_waits) == 1
+    assert "--drain" in sync_waits[0][0]
+    assert sync_waits[0][1] >= 10.0
     assert "THIRDEYE_OTEL_SYNC" not in os.environ
+
+    cfg = Config.load()
+    paths = resolve_sources(copilot_home)
+    sdir = session_dir(cfg.root, "copilot", stored_session_id(paths, "cloud-s1"))
+    assert "cloud" in TagStore(sdir).unique_tags()
 
 
 def test_cli_copilot_cloud_commands(tmp_path: Path) -> None:

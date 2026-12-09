@@ -79,6 +79,15 @@ def build_copilot_watch_spec(
 
     argv = compat_service.resolve_thirdeye_argv(*subargs)
     env = compat_service.build_service_env(config.root, argv[0])
+    if source_home is None:
+        copilot_home = os.environ.get("COPILOT_HOME", "").strip()
+        if copilot_home:
+            env["COPILOT_HOME"] = copilot_home
+    if otel_file is None:
+        for env_key in ("COPILOT_OTEL_FILE_PATH", "COPILOT_OTEL_FILE_EXPORTER_PATH"):
+            val = os.environ.get(env_key, "").strip()
+            if val:
+                env[env_key] = val
     return ServiceSpec(
         name=name,
         label=label,
