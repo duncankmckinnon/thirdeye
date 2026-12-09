@@ -37,12 +37,12 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 | Tool | Where | Setup | Capture |
 | :--- | :--- | :--- | :--- |
 | **Claude Code** | Local | `thirdeye add --claude` | Hooks + transcripts · subagents · cost |
-| **Codex CLI** | Local | `thirdeye add --codex` | Hooks + `notify` · rollouts · cost |
+| **Codex** | Local | `thirdeye add --codex` | Hooks + `notify` · rollouts · cost |
 | **Grok Build** | Local / VM | `thirdeye add --grok` | Passive hooks · exact `costUsdTicks` |
 | **Cloud Agents** | Cloud VMs | `thirdeye grok cloud enable` | Auto watcher · in-VM hooks · billing |
 | **Cursor** | Desktop | `thirdeye add --cursor` | Hooks + history · shell/MCP · cost |
 | **Antigravity** | Local | `thirdeye add --antigravity` | Plugin hooks · reasoning effort · cost |
-| **Copilot CLI** | Local | `thirdeye add --copilot` | Hooks + archive sync · opt-in export |
+| **Copilot** | Local | `thirdeye add --copilot` | Hooks + archive sync · opt-in export |
 
 > All local harnesses work across macOS, Linux, and Windows. For repo-embedded Cloud VM hooks run `thirdeye grok cloud init --with-environment`, and see the [Copilot Capture Guide](docs/copilot-capture.md) and [Windows Notes](docs/windows.md).
 
