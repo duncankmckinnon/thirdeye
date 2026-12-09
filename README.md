@@ -4,8 +4,6 @@
   <img src="docs/img/logo_transparent.png" alt="thirdeye" width="160" />
 </a>
 
-# thirdeye
-
 **See everything your coding agents actually do.**
 
 One durable, local-first flight recorder for every AI coding agent on your machine and in the cloud — searchable from the terminal, inspectable in a local UI, gradable by agents, and streamed live to Pydantic Logfire.
