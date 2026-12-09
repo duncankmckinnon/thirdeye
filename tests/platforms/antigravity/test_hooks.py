@@ -403,3 +403,72 @@ def test_checkpoint_step_emits_deduplicated_compact_end_event(
     assert events[1]["data"]["step_idx"] == 1
     assert exported[0]["attributes"]["antigravity.compacted"] is True
     assert exported[0]["attributes"]["antigravity.compaction_count"] == 1
+
+
+def test_stop_splits_model_name_and_transcript_reasoning_effort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tx_empty = tmp_path / "empty_transcript_full.jsonl"
+    _write_transcript(tx_empty, [])
+    exported_hook_only: list[dict] = []
+    with patch(
+        "thirdeye.otel_export.export_turn",
+        side_effect=lambda cfg, sd, sid, plat, cwd, turn: exported_hook_only.append(turn),
+    ):
+        _run_hook(
+            monkeypatch,
+            {
+                "hookEventName": "Stop",
+                "conversationId": "conv-hook-effort-1",
+                "cwd": str(tmp_path),
+                "transcriptPath": str(tx_empty),
+                "modelName": "gemini-4-neon-high",
+                "terminationReason": "NO_TOOL_CALL",
+            },
+        )
+    assert len(exported_hook_only) == 1
+    assert exported_hook_only[0]["attributes"]["model"] == "gemini-4-neon"
+    assert exported_hook_only[0]["attributes"]["thirdeye.reasoning_effort"] == "high"
+
+    tx_with_calls = tmp_path / "calls_transcript_full.jsonl"
+    _write_transcript(
+        tx_with_calls,
+        [
+            {
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "created_at": "2026-12-07T22:24:42Z",
+                "content": "<USER_REQUEST>\nhi\n</USER_REQUEST>",
+            },
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-07T22:24:43Z",
+                "model": "gemini-4-hydrogen-xhigh",
+                "input_tokens": 100,
+                "output_tokens": 10,
+                "content": "ok",
+            },
+        ],
+    )
+    exported_calls: list[dict] = []
+    with patch(
+        "thirdeye.otel_export.export_turn",
+        side_effect=lambda cfg, sd, sid, plat, cwd, turn: exported_calls.append(turn),
+    ):
+        _run_hook(
+            monkeypatch,
+            {
+                "hookEventName": "Stop",
+                "conversationId": "conv-hook-effort-2",
+                "cwd": str(tmp_path),
+                "transcriptPath": str(tx_with_calls),
+                "modelName": "auto",
+                "terminationReason": "NO_TOOL_CALL",
+            },
+        )
+    assert len(exported_calls) == 1
+    assert exported_calls[0]["attributes"]["model"] == "auto"
+    assert exported_calls[0]["attributes"]["thirdeye.reasoning_effort"] == "xhigh"
+    assert exported_calls[0]["llm_calls"][0]["model"] == "gemini-4-hydrogen"
+    assert exported_calls[0]["llm_calls"][0]["attributes"]["thirdeye.reasoning_effort"] == "xhigh"

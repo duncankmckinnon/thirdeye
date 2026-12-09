@@ -24,10 +24,12 @@ from thirdeye.platforms.antigravity.subagents import (
     record_parent_links_for_tool,
 )
 from thirdeye.platforms.antigravity.transcript import (
+    REASONING_EFFORT_ATTR,
     extract_compaction_steps,
     latest_assistant_text_since,
     latest_user_input_step,
     slice_turn_steps,
+    split_model_reasoning_effort,
 )
 from thirdeye.platforms.provenance import foreign_payload_reason
 from thirdeye.reader import SessionReader
@@ -700,7 +702,11 @@ def _handle_stop(payload: dict[str, Any]) -> None:
         if payload.get("error"):
             extra_attrs["antigravity.error"] = str(payload["error"])
         if payload.get("modelName"):
-            extra_attrs["model"] = str(payload["modelName"])
+            base_model, hook_effort = split_model_reasoning_effort(str(payload["modelName"]))
+            if base_model:
+                extra_attrs["model"] = base_model
+            if hook_effort:
+                extra_attrs[REASONING_EFFORT_ATTR] = hook_effort
 
         turn = build_turn(
             session_dir_=sd,

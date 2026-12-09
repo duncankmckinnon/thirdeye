@@ -20,6 +20,7 @@ from thirdeye.platforms.antigravity.transcript import (
     normalize_iso_ms,
     read_transcript_steps,
     resolve_transcript_path,
+    split_model_reasoning_effort,
 )
 from thirdeye.usage.errlog import log_capture_error, safe_capture
 from thirdeye.usage.store import UsageStore
@@ -44,9 +45,10 @@ def _extract_row(step: dict[str, Any], session_id: str, triggering_seq: int) -> 
     if step.get("type") != "PLANNER_RESPONSE":
         return None
 
-    model = step.get("model")
-    if not isinstance(model, str) or not model.strip():
+    raw_model = step.get("model")
+    if not isinstance(raw_model, str) or not raw_model.strip():
         return None
+    response_model, _ = split_model_reasoning_effort(raw_model)
 
     raw_input = _as_int(step.get("input_tokens"))
     raw_output = _as_int(step.get("output_tokens"))
@@ -71,7 +73,7 @@ def _extract_row(step: dict[str, Any], session_id: str, triggering_seq: int) -> 
         ts=ts,
         platform=PLATFORM_NAME,
         provider_name=PROVIDER_NAME,
-        response_model=model.strip(),
+        response_model=response_model,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         operation_name="chat",

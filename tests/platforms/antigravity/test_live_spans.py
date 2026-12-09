@@ -316,3 +316,72 @@ def test_emit_live_spans_skips_trailing_tool_less_response(tmp_path: Path) -> No
     with patch("thirdeye.platforms.antigravity.live_spans.export_spans") as mock_export:
         assert emit_live_spans(cfg, sd, sid, cwd) is False
         mock_export.assert_not_called()
+
+
+def test_emit_live_spans_splits_model_and_reasoning_effort(tmp_path: Path) -> None:
+    cfg = Config(root=tmp_path / "te", logfire=LogfireSettings(enabled=True, token="fake"))
+    store = Store(cfg)
+    sid = "conv-live-effort"
+    cwd = str(tmp_path)
+    sd = session_dir(cfg.root, "antigravity", sid)
+    turn_seq = store.append_event(
+        session_id=sid, platform="antigravity", cwd=cwd, t="user_message", data={"prompt": "hi"}
+    )
+    assert turn_seq is not None
+
+    full = tmp_path / "transcript_full.jsonl"
+    _write_transcript(
+        full,
+        [
+            {
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "created_at": "2026-12-07T22:24:42Z",
+                "content": "hi",
+            },
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-07T22:24:43Z",
+                "model": "gemini-4-neon-high",
+                "input_tokens": 100,
+                "output_tokens": 10,
+                "tool_calls": [{"name": "read_file", "args": {"Path": "/a.py"}}],
+            },
+            {
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "DONE",
+                "created_at": "2026-12-07T22:24:44Z",
+                "content": "Created At: 2026-12-07T22:24:44Z\nCompleted At: 2026-12-07T22:24:45Z\nok",
+            },
+        ],
+    )
+    hooks._write_open_turn(
+        sd,
+        {
+            "turn_seq": turn_seq,
+            "turn_span_id": str(turn_span_id("antigravity", sid, turn_seq)),
+            "start_ts": "2026-12-07T22:24:42.100Z",
+            "prompt": "hi",
+            "transcript_path": str(full),
+            "transcript_offset": 0,
+            "transcript_source": "transcript_full.jsonl",
+            "user_step_index": 0,
+            "last_invocation_num": 0,
+        },
+    )
+
+    emitted: list[dict] = []
+    with patch(
+        "thirdeye.platforms.antigravity.live_spans.export_spans",
+        side_effect=lambda cfg, esd, esid, plat, ecwd, tid, spans: emitted.extend(spans) or True,
+    ):
+        assert emit_live_spans(cfg, sd, sid, cwd, transcript_path=str(full)) is True
+
+    chat_spans = [s for s in emitted if s["name"].startswith("chat ")]
+    assert len(chat_spans) == 1
+    assert chat_spans[0]["name"] == "chat gemini-4-neon"
+    call = chat_spans[0]["attributes"]
+    assert call["model"] == "gemini-4-neon"
+    assert call["attributes"]["thirdeye.reasoning_effort"] == "high"
