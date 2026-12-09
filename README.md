@@ -34,17 +34,17 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 
 ## Supported Tools & Harnesses
 
-| Tool / Harness | Environment | Setup Command | Capture Mechanism | Captured Signals |
-| :--- | :--- | :--- | :--- | :--- |
-| **Claude Code** | Local (`macOS` · `Linux` · `Windows`) | `thirdeye add --claude` | Passive lifecycle hooks + session transcripts | Turns, thinking, tool calls/errors, subagents, compaction, cache-aware cost, live Logfire |
-| **Codex CLI** | Local (`macOS` · `Linux` · `Windows`) | `thirdeye add --codex` | Hooks (`hooks.json`) + `notify` + rollout logs | Turns, reasoning, tool calls, subagents, token usage & cost, live Logfire |
-| **Grok Build (`grok`)** | Local & Headless Linux VMs | `thirdeye add --grok` | Passive hooks (`$GROK_HOME/hooks/thirdeye.json`) + `updates.jsonl` | Turns, reasoning, tool calls, subagents, compaction, exact `costUsdTicks` cost, live Logfire |
-| **Grok Build / Cursor Cloud Agents** | Remote Cloud VMs | `thirdeye grok cloud enable`<br/>`thirdeye grok cloud init --with-environment` | Auto background watcher (`launchd` / `systemd` / Task Scheduler) + Admin API billing, or fail-open in-VM hooks | Remote runs, tool spans, subagents, token usage & billing cost, live Logfire |
-| **Cursor** _(Desktop / Agents Window)_ | Local (`macOS` · `Linux` · `Windows`) | `thirdeye add --cursor` | Lifecycle hooks (`~/.cursor/hooks.json`) + local history | Turns, thoughts, shell/file/MCP tools, subagents, token usage & cost, live Logfire |
-| **Google Antigravity** | Local (`macOS` · `Linux` · `Windows`) | `thirdeye add --antigravity` | Plugin hooks + trajectory correlation | Turns, reasoning effort, tool calls, subagents, model pricing & cost, live Logfire |
-| **GitHub Copilot CLI** | Local (`macOS` · `Linux` · `Windows`) | `thirdeye add --copilot`<br/>`thirdeye copilot sync` | Lifecycle hooks + archive/SQLite ingestion (`sync` / `watch` / `reconcile`) | Sessions, turns, tool calls, assistant usage events, opt-in Logfire (`--export`) |
+| Tool | Where | Setup | Capture |
+| :--- | :--- | :--- | :--- |
+| **Claude Code** | Local | `thirdeye add --claude` | Hooks + transcripts · subagents · cost |
+| **Codex CLI** | Local | `thirdeye add --codex` | Hooks + `notify` · rollouts · cost |
+| **Grok Build** | Local / VM | `thirdeye add --grok` | Passive hooks · exact `costUsdTicks` |
+| **Cloud Agents** | Cloud VMs | `thirdeye grok cloud enable` | Auto watcher · in-VM hooks · billing |
+| **Cursor** | Desktop | `thirdeye add --cursor` | Hooks + history · shell/MCP · cost |
+| **Antigravity** | Local | `thirdeye add --antigravity` | Plugin hooks · reasoning effort · cost |
+| **Copilot CLI** | Local | `thirdeye add --copilot` | Hooks + archive sync · opt-in export |
 
-> Running Copilot CLI or Windows? See the [Copilot Capture Guide](docs/copilot-capture.md) and [Windows Notes](docs/windows.md).
+> All local harnesses work across macOS, Linux, and Windows. For repo-embedded Cloud VM hooks run `thirdeye grok cloud init --with-environment`, and see the [Copilot Capture Guide](docs/copilot-capture.md) and [Windows Notes](docs/windows.md).
 
 ---
 
@@ -157,9 +157,9 @@ Give your coding agents direct access to their own flight recorder:
 
 | Skill | Purpose |
 | :--- | :--- |
-| **`use-thirdeye`** | Inspect sessions, search events, debug tool calls, configure Cloud Agents, and analyze token usage. |
-| **`thirdeye-evals`** | Create evaluation rubrics, dispatch evaluators, and inspect per-turn findings. |
-| **`thirdeye-review`** | Audit traced sessions for bottlenecks or wasted tokens and propose concrete harness/skill improvements. |
+| **`use-thirdeye`** | Inspect sessions, search events, debug tools, set up Cloud Agents, and analyze usage. |
+| **`thirdeye-evals`** | Define rubrics, run evaluators, and inspect per-turn findings. |
+| **`thirdeye-review`** | Audit sessions for bottlenecks or token waste and suggest concrete improvements. |
 | **`thirdeye-filter`** | Translate natural-language UI queries into structured session and search filters. |
 | **`thirdeye-logfire`** | Configure, verify, and troubleshoot live Logfire export and MCP access. |
 
