@@ -418,7 +418,9 @@ def _render_schtasks_wrapper(spec: ServiceSpec) -> str:
     for arg in spec.argv:
         clean_arg = _reject_control_chars(arg, field_name="argv", extra_forbidden='"')
         args_parts.append(f'"{clean_arg}"')
-    clean_log = _reject_control_chars(str(spec.log_path), field_name="log_path", extra_forbidden='"')
+    clean_log = _reject_control_chars(
+        str(spec.log_path), field_name="log_path", extra_forbidden='"'
+    )
     lines.append(f'{" ".join(args_parts)} >> "{clean_log}" 2>&1')
     lines.append("")
     return "\n".join(lines)

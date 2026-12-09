@@ -65,7 +65,9 @@ def test_grok_project_install_idempotent_and_preserves_unrelated_hooks(tmp_path:
         json.dumps(
             {
                 "hooks": {
-                    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "guard.sh"}]}],
+                    "PreToolUse": [
+                        {"matcher": "Bash", "hooks": [{"type": "command", "command": "guard.sh"}]}
+                    ],
                     "Stop": [{"hooks": [{"type": "command", "command": "custom-stop.sh"}]}],
                 }
             }
@@ -88,9 +90,7 @@ def test_grok_project_install_idempotent_and_preserves_unrelated_hooks(tmp_path:
     for event in TRACED_EVENTS:
         assert event in data["hooks"]
     assert data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "guard.sh"
-    stop_cmds = [
-        h["command"] for group in data["hooks"]["Stop"] for h in group.get("hooks", [])
-    ]
+    stop_cmds = [h["command"] for group in data["hooks"]["Stop"] for h in group.get("hooks", [])]
     assert "custom-stop.sh" in stop_cmds
     assert "sh .grok/hooks/thirdeye_hook.sh" in stop_cmds
     for group in data["hooks"]["Stop"]:
@@ -190,7 +190,9 @@ def test_grok_should_skip_project_hook_and_cloud_tagging(
     global_hooks_file = tmp_path / "global_grok.json"
     GrokPlatform(hooks_file=global_hooks_file).install()
 
-    assert not should_skip_project_hook([], event="SessionStart", global_hooks_file=global_hooks_file)
+    assert not should_skip_project_hook(
+        [], event="SessionStart", global_hooks_file=global_hooks_file
+    )
     assert should_skip_project_hook(
         ["--project"], event="SessionStart", global_hooks_file=global_hooks_file
     )
