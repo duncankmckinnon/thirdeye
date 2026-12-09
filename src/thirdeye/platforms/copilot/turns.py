@@ -23,6 +23,7 @@ from .events import (
     tool_call_id,
     unknown_source_schema,
 )
+from .hook_turns import build_hook_only_turns
 from .types import CallCandidate, PendingItem, ProjectionDiagnostic, SourceRecord
 
 _ABORT_TYPES = frozenset({"assistant.abort", "session.abort", "abort"})
@@ -129,6 +130,10 @@ def build_turns(
     prior = prior_state if isinstance(prior_state, dict) else {}
     raw_open = prior.get("open_interactions")
     prior_open = raw_open if isinstance(raw_open, dict) else {}
+    has_transcript = any(record.get("source_kind") == "transcript" for record in records)
+    if not has_transcript and not prior_open:
+        if any(record.get("source_kind") == "hook" for record in records):
+            return build_hook_only_turns(records, prior_state)
 
     def ensure(record: SourceRecord, interaction: str, agent: str | None) -> dict[str, Any]:
         key = _key(interaction, agent)

@@ -81,10 +81,16 @@ reconciliation can rebuild the derived state from that retained source.
 
 ```bash
 thirdeye add --copilot
+thirdeye copilot enable                         # start background watcher (CLI + VS Code OTel)
+thirdeye copilot vscode install                 # configure VS Code Copilot Chat OTel file exporter
+thirdeye copilot vscode status
+thirdeye copilot vscode sync
+thirdeye copilot cloud init --with-workflow     # scaffold .github/hooks/ for Copilot Coding Agent
 thirdeye copilot status --source-home "$COPILOT_HOME"
 thirdeye copilot sync --source-home "$COPILOT_HOME"
 thirdeye copilot reconcile
 thirdeye copilot watch --source-home "$COPILOT_HOME" --interval 1
+thirdeye copilot disable                        # stop and remove background watcher
 thirdeye remove --copilot
 ```
 
@@ -96,13 +102,17 @@ or other Copilot files.
 
 `thirdeye add --copilot` writes user-level hooks at
 `$COPILOT_HOME/hooks/thirdeye.json` (default `~/.copilot/hooks/thirdeye.json`).
-The 1.0.83 live probe used repository hooks; user-level installation is not a
-claim that every Copilot runtime invokes them. `watch` is an explicit
-foreground poller and is not started by add or setup. `sync` and `status` print
-recoverable source diagnostics (locations and reasons, not prompt bodies).
-Normal `sync` and `reconcile` refresh local derived state only; export eligibility
+For VS Code Copilot Chat, `thirdeye copilot vscode install` enables
+`github.copilot.chat.otel.*` file export and `thirdeye copilot enable` manages a
+cross-platform background watcher (`thirdeye copilot watch --service`) that polls
+both CLI recordings and VS Code OTel JSONL output. For GitHub Copilot Coding
+Agent Cloud, `thirdeye copilot cloud init --with-workflow` installs fail-open
+`.github/hooks/thirdeye.json` + `.github/hooks/thirdeye_hook.sh` and optional
+`.github/workflows/copilot-setup-steps.yml`; local sessions skip project hooks
+when user hooks are already installed, while cloud runs auto-tag sessions `cloud`
+and flush synchronously on `agentStop`/`sessionEnd`. Normal `sync` and `reconcile`
+refresh local derived state only; export eligibility for historical CLI archives
 is opt-in via `thirdeye copilot sync --export` or `thirdeye copilot reconcile --export`.
-Passing the Copilot unit tests is not live certification of Copilot.
 
 ## Grok Build, Headless VMs, and Cloud Agents
 

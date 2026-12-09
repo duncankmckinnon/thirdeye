@@ -21,10 +21,15 @@ _PASCAL_CASE_ALIASES: dict[str, str] = {
     "UserPromptSubmit": "userPromptSubmitted",
     "PreToolUse": "preToolUse",
     "PostToolUse": "postToolUse",
+    "PostToolUseFailure": "postToolUseFailure",
     "Stop": "agentStop",
     "SubagentStart": "subagentStart",
     "SubagentStop": "subagentStop",
     "SessionEnd": "sessionEnd",
+    "PreCompact": "preCompact",
+    "PermissionRequest": "permissionRequest",
+    "Notification": "notification",
+    "ErrorOccurred": "errorOccurred",
 }
 
 # Allowlisted hook-time context.  ``env`` is the captured environment mapping;
@@ -47,6 +52,8 @@ def _canonical_event(event: str) -> str:
 def _session_id(payload: dict[str, Any]) -> str:
     session_id = payload.get("sessionId")
     if not isinstance(session_id, str):
+        session_id = payload.get("session_id")
+    if not isinstance(session_id, str):
         raise ValueError("hook payload is missing a string sessionId")
     validate_native_id(session_id)
     return session_id
@@ -66,9 +73,12 @@ def _valid_iso_datetime(value: str) -> bool:
 def _source_ts(payload: dict[str, Any]) -> str | None:
     """Return the original source timestamp when it is valid; never invent one."""
 
-    if "timestamp" not in payload:
+    if "timestamp" in payload:
+        value: Any = payload["timestamp"]
+    elif "ts" in payload:
+        value = payload["ts"]
+    else:
         return None
-    value: Any = payload["timestamp"]
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, str):

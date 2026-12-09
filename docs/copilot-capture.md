@@ -157,3 +157,36 @@ compaction, abort, unknown-version, delayed-row, revision, retry, identical
 concurrent-tool, nested-child, and uncertain-attribution behavior. They are
 deterministic regression inputs, not live validation. Optional future live
 tests remain separate and require no CI credentials.
+
+## VS Code Copilot Chat, Hook-Only Turns, Cloud Agent, and Background Watcher
+
+In addition to CLI archive capture, `thirdeye` supports four complementary workflows
+under `thirdeye copilot`:
+
+- **VS Code Copilot Chat OTel Exporter (`thirdeye copilot vscode`)**:
+  `thirdeye copilot vscode install` configures `github.copilot.chat.otel.*`
+  (`enabled`, `exporterType="file"`, `outfile`, `captureContent`) in VS Code's
+  JSONC `settings.json` using cross-platform paths (`~/Library/Application Support/Code/User/settings.json`
+  on macOS, `%APPDATA%/Code/User/settings.json` on Windows, `$XDG_CONFIG_HOME/Code/User/settings.json`
+  on Linux). `thirdeye copilot vscode sync` (and the background watcher)
+  incrementally ingest OTLP `resourceSpans` or flat span JSONL objects into
+  local `Store` sessions tagged `vscode`, `UsageStore` rows, and Logfire turns.
+- **Hook-Only Turn Reconstruction (`hook_turns.py`)**:
+  When a session only produces Copilot hooks (no CLI `events.jsonl` or SQLite
+  transcripts), `turns.build_turns` falls back to `build_hook_only_turns`,
+  opening main turns on `userPromptSubmitted`, pairing `preToolUse` with
+  `postToolUse`/`postToolUseFailure`, recording `preCompact` and `subagentStart`/`subagentStop`,
+  and completing on `agentStop` or `sessionEnd`. Transcript records remain
+  authoritative whenever present so tools are never double-counted.
+- **Copilot Coding Agent Cloud (`thirdeye copilot cloud init`)**:
+  Scaffolds `.github/hooks/thirdeye.json`, a fail-open pure `/bin/sh` wrapper
+  (`.github/hooks/thirdeye_hook.sh`), and optionally
+  `.github/workflows/copilot-setup-steps.yml`. Local interactive sessions that
+  already have `$COPILOT_HOME/hooks/thirdeye.json` suppress project hooks to
+  prevent double-firing; Cloud runs (`THIRDEYE_COPILOT_CLOUD=1` / `COPILOT_CLOUD=1`)
+  auto-tag sessions `cloud` and synchronously flush exports on `agentStop`/`sessionEnd`.
+- **Always-On Background Watcher (`thirdeye copilot enable` / `disable`)**:
+  Installs a native OS user service (`launchd`, `systemd --user` / detached
+  fallback, or Windows Task Scheduler) running `thirdeye copilot watch --service`
+  with single-instance locking, config reload on each poll, CLI archive sync,
+  and incremental VS Code OTel ingestion.

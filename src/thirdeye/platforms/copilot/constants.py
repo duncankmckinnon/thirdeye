@@ -6,6 +6,9 @@ invocation time by :func:`thirdeye.platforms.copilot.identity.resolve_sources`.
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
+
 PLATFORM_NAME = "copilot"
 DISPLAY_NAME = "GitHub Copilot CLI"
 SOURCE_SCHEMA_VERSION = 1
@@ -49,3 +52,36 @@ CLI_HOOK_EVENT_ALIASES: dict[str, str] = {
 CLI_HOOK_EVENTS = tuple(CLI_HOOK_EVENT_ALIASES)
 HOOK_EVENT_ALIASES = CLI_HOOK_EVENT_ALIASES
 HOOK_EVENTS = CLI_HOOK_EVENTS
+
+# Events installed into repository-local ``.github/hooks/thirdeye.json`` for
+# VS Code Agent hooks and GitHub Copilot Coding Agent cloud runners.
+PROJECT_HOOK_EVENTS: tuple[str, ...] = (
+    "sessionStart",
+    "sessionEnd",
+    "userPromptSubmitted",
+    "preToolUse",
+    "postToolUse",
+    "postToolUseFailure",
+    "agentStop",
+    "subagentStart",
+    "subagentStop",
+    "preCompact",
+    "errorOccurred",
+)
+
+CLOUD_ENV_VARS: tuple[str, ...] = (
+    "THIRDEYE_COPILOT_CLOUD",
+    "COPILOT_CLOUD",
+    "COPILOT_AGENT_CLOUD",
+)
+
+
+def is_cloud_hosting(env: Mapping[str, str] | None = None) -> bool:
+    """Return True when environment variables indicate Copilot Cloud execution."""
+
+    source = env if env is not None else os.environ
+    for name in CLOUD_ENV_VARS:
+        value = source.get(name, "")
+        if isinstance(value, str) and value.strip().lower() in {"1", "true", "yes"}:
+            return True
+    return False

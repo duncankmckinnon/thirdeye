@@ -5,8 +5,10 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -22,9 +24,11 @@ from thirdeye.tags import TagStore
 from thirdeye.usage.errlog import log_capture_error
 
 from .capture import record_hook
-from .constants import CLI_HOOK_EVENT_ALIASES, PLATFORM_NAME
+from .constants import CLI_HOOK_EVENT_ALIASES, PLATFORM_NAME, is_cloud_hosting
 from .followup import nonblocking_archive_lock, schedule_followup
+from .hook_payload import parse_hook  # noqa: F401
 from .identity import resolve_sources, stored_session_id
+from .runtime import reconcile_session
 from .types import SourcePaths
 
 # Accepted PascalCase aliases.  Canonicalization is owned by parse_hook;
@@ -35,12 +39,18 @@ _PASCAL_CASE_ALIASES = frozenset(
         "UserPromptSubmit",
         "PreToolUse",
         "PostToolUse",
+        "PostToolUseFailure",
         "Stop",
         "SubagentStart",
         "SubagentStop",
         "SessionEnd",
+        "PreCompact",
+        "PermissionRequest",
+        "Notification",
+        "ErrorOccurred",
     }
 )
+_CLOUD_SYNC_EVENTS = frozenset({"agentStop", "sessionEnd", "Stop", "SessionEnd"})
 _TRACE_CONTEXT_KEYS = ("trace_id", "span_id", "parent_span_id", "trace_context", "traceparent")
 # Capture writes spool hooks first, then at most one transcript/database page.
 # Tagging must not walk older session history during the hook process.
@@ -97,6 +107,14 @@ def _session_event_count(config: Config, paths: SourcePaths, native_id: str) -> 
         return 0
 
 
+def _extract_native_id(payload: dict[str, Any]) -> str | None:
+    for key in ("sessionId", "session_id"):
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
 def _tag_observation(
     config: Config,
     paths: SourcePaths,
@@ -105,6 +123,7 @@ def _tag_observation(
     *,
     observation_id: str,
     since_seq: int | None = None,
+    extra_tags: tuple[str, ...] = (),
 ) -> None:
     """Attach opt-in environment tags to the observation just written.
 
@@ -115,6 +134,9 @@ def _tag_observation(
     """
 
     tags = [tag for name, value in env.items() if (tag := env_to_tag(name, value)) is not None]
+    for extra in extra_tags:
+        if extra not in tags:
+            tags.append(extra)
     if not tags:
         return
     directory = session_dir(config.root, PLATFORM_NAME, stored_session_id(paths, native_id))
@@ -168,6 +190,21 @@ def _schedule(config: Config, paths: SourcePaths, native_id: str) -> None:
         _log(config, "copilot_followup_schedule", exc, native_id)
 
 
+def _flush_cloud_sync(config: Config, paths: SourcePaths, native_id: str) -> None:
+    previous = os.environ.get("THIRDEYE_OTEL_SYNC")
+    os.environ["THIRDEYE_OTEL_SYNC"] = "1"
+    try:
+        with nonblocking_archive_lock():
+            reconcile_session(config, paths, native_id, export=True)
+    except Exception as exc:
+        _log(config, "copilot_cloud_flush", exc, native_id)
+    finally:
+        if previous is None:
+            os.environ.pop("THIRDEYE_OTEL_SYNC", None)
+        else:
+            os.environ["THIRDEYE_OTEL_SYNC"] = previous
+
+
 def main() -> None:
     """Receive one passive Copilot hook invocation and always return silently."""
 
@@ -175,16 +212,32 @@ def main() -> None:
         # The installed dispatcher provides the event explicitly.  Do not
         # classify a payload based on casing: that would confuse Copilot and
         # Cursor hook conventions.
-        event = sys.argv[1] if len(sys.argv) > 1 else ""
-        if not _accepted_event(event):
+        args = sys.argv[1:]
+        project_mode = "--project" in args
+        positional = [arg for arg in args if arg != "--project"]
+        event = positional[0] if positional else ""
+        if event and not _accepted_event(event):
             return
         payload = _read_stdin()
+        if not event:
+            inferred = payload.get("hook_event_name")
+            if isinstance(inferred, str) and _accepted_event(inferred):
+                event = inferred
+            else:
+                return
         if foreign_payload_reason(payload, expected=PLATFORM_NAME) is not None:
             return
+        if project_mode:
+            from .project_install import should_skip_project_hook
+
+            raw_cwd = payload.get("cwd")
+            cwd = Path(raw_cwd) if isinstance(raw_cwd, str) and raw_cwd else Path.cwd()
+            if should_skip_project_hook(cwd=cwd):
+                return
         config = Config.load()
         paths = resolve_sources()
         context = _context(config, payload)
-        native_id = payload.get("sessionId")
+        native_id = _extract_native_id(payload)
         observation_id = uuid4().hex
         since_seq = 0
         if isinstance(native_id, str):
@@ -213,6 +266,7 @@ def main() -> None:
 
         if not isinstance(native_id, str):
             return
+        cloud = is_cloud_hosting(os.environ)
         _tag_observation(
             config,
             paths,
@@ -220,8 +274,12 @@ def main() -> None:
             context["env"],
             observation_id=observation_id,
             since_seq=since_seq,
+            extra_tags=("cloud",) if cloud else (),
         )
-        _schedule(config, paths, native_id)
+        if cloud and event in _CLOUD_SYNC_EVENTS:
+            _flush_cloud_sync(config, paths, native_id)
+        else:
+            _schedule(config, paths, native_id)
     except Exception:
         # Hooks must never decide a Copilot permission or emit protocol output.
         return

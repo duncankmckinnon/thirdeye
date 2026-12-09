@@ -8,16 +8,19 @@ also means it never needs to start, inspect, or authenticate a Copilot CLI.
 from __future__ import annotations
 
 import math
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from thirdeye.config import Config
+from thirdeye.usage.errlog import log_capture_error
 
 from .capture import sync
 from .database import discover_database_sessions
 from .identity import validate_native_id
+from .otel_ingest import ingest_vscode_otel_file
 from .runtime import reconcile_archived_sessions, reconcile_session
 from .sources import discover_sessions
 from .types import SourcePaths
@@ -138,15 +141,44 @@ def _result_needs_retry(result: dict[str, int], *, present: bool) -> bool:
     return bool(present and result.get("errors", 0) > 0)
 
 
-def watch(config: Config, paths: SourcePaths, *, interval: float = 1.0) -> None:
-    """Poll local recordings until interrupted.
+def _wait_poll(interval: float, stop_event: threading.Event | None) -> bool:
+    if stop_event is not None:
+        return stop_event.wait(float(interval))
+    _SLEEP(float(interval))
+    return False
+
+
+def _poll_vscode_otel(config: Config, otel_file: Path | None) -> None:
+    try:
+        ingest_vscode_otel_file(config, otel_file, export=True)
+    except Exception as exc:
+        log_capture_error(
+            thirdeye_home=config.root,
+            phase="copilot_vscode_otel_ingest",
+            error=exc,
+            platform="copilot",
+            session_id="vscode",
+        )
+
+
+def watch(
+    config: Config,
+    paths: SourcePaths,
+    *,
+    interval: float = 1.0,
+    stop_event: threading.Event | None = None,
+    reload_config: bool = False,
+    ingest_vscode_otel: bool = False,
+    otel_file: Path | None = None,
+) -> None:
+    """Poll local recordings (and optionally VS Code OTel traces) until stopped.
 
     The initial sync drains the bounded source snapshot.  Later cycles invoke
     per-session sync only after a transcript, database/WAL, or spool position
     changes (or after a retryable result), avoiding repeated parsing of quiet
     completed sessions. Capture and derived replay remain local. When live
     export is configured, reconciliation may queue detached jobs; this
-    foreground loop never delivers remotely itself.
+    loop never delivers remotely itself.
     """
 
     if not isinstance(interval, (int, float)) or isinstance(interval, bool):
@@ -154,29 +186,42 @@ def watch(config: Config, paths: SourcePaths, *, interval: float = 1.0) -> None:
     if not math.isfinite(interval) or interval < 0.1:
         raise ValueError("interval must be a finite number of seconds, at least 0.1")
 
+    active_config = config
     try:
         # Take the baseline before the initial drain.  A source can append
         # while that bounded drain is running; comparing its post-drain stamp
         # on the first poll ensures that append receives a later capture.
-        previous = _source_snapshot(config, paths)
-        initial = sync(config, paths)
+        previous = _source_snapshot(active_config, paths)
+        initial = sync(active_config, paths)
         # Activation replays retained V1 evidence, including sessions whose
         # transcript/database was removed after capture.
-        reconcile_archived_sessions(config, paths, export=True)
+        reconcile_archived_sessions(active_config, paths, export=True)
+        if ingest_vscode_otel:
+            _poll_vscode_otel(active_config, otel_file)
         retry = set(previous["sessions"]) if _result_needs_retry(initial, present=True) else set()
-        while True:
-            _SLEEP(float(interval))
-            current = _source_snapshot(config, paths)
+        while not (stop_event is not None and stop_event.is_set()):
+            if _wait_poll(float(interval), stop_event):
+                break
+            if reload_config:
+                try:
+                    active_config = Config.load()
+                except Exception:
+                    pass
+            current = _source_snapshot(active_config, paths)
             selected = _changed_sessions(previous, current) | retry
             retry = set()
             for native_id in sorted(selected):
+                if stop_event is not None and stop_event.is_set():
+                    break
                 # KeyboardInterrupt is intentionally checked between sessions;
                 # a current archive commit remains crash-recoverable.
-                result = sync(config, paths, session_id=native_id)
-                reconcile_session(config, paths, native_id, export=True)
+                result = sync(active_config, paths, session_id=native_id)
+                reconcile_session(active_config, paths, native_id, export=True)
                 if _result_needs_retry(result, present=native_id in current["sessions"]):
                     retry.add(native_id)
             previous = current
+            if ingest_vscode_otel:
+                _poll_vscode_otel(active_config, otel_file)
     except KeyboardInterrupt:
         # A foreground CLI command treats Ctrl-C as ordinary termination.
         return

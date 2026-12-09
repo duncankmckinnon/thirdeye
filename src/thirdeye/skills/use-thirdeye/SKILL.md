@@ -41,7 +41,13 @@ thirdeye grok sync
 thirdeye grok watch
 thirdeye grok sync-usage
 
-# Copilot archive + derived state (watch is foreground-only; not started by add)
+# Copilot CLI, VS Code, Cloud Agent & background watcher
+thirdeye copilot enable                         # start OS background watcher (CLI + VS Code OTel)
+thirdeye copilot disable                        # stop and remove background watcher
+thirdeye copilot vscode install                 # configure VS Code Copilot OTel file exporter
+thirdeye copilot vscode sync                    # ingest new VS Code OTel spans
+thirdeye copilot vscode status                  # check VS Code OTel settings & outfile
+thirdeye copilot cloud init --with-workflow     # scaffold .github/hooks/ & copilot-setup-steps.yml
 thirdeye copilot status --source-home "$COPILOT_HOME"
 thirdeye copilot sync --source-home "$COPILOT_HOME"
 thirdeye copilot reconcile
