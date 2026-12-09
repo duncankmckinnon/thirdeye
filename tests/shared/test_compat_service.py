@@ -245,6 +245,7 @@ def test_vscode_user_settings_path_platforms(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.setattr(svc_mod.sys, "platform", "darwin")
     assert svc_mod.vscode_user_settings_path() == (
         tmp_path / "home" / "Library" / "Application Support" / "Code" / "User" / "settings.json"

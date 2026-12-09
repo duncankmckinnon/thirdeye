@@ -196,8 +196,7 @@ def _flush_cloud_sync(config: Config, paths: SourcePaths, native_id: str) -> Non
     if not previous_timeout:
         os.environ["THIRDEYE_OTEL_SYNC_TIMEOUT_MS"] = "10000"
     try:
-        with nonblocking_archive_lock():
-            reconcile_session(config, paths, native_id, export=True, include_history=True)
+        reconcile_session(config, paths, native_id, export=True, include_history=True)
     except Exception as exc:
         _log(config, "copilot_cloud_flush", exc, native_id)
     finally:
@@ -282,8 +281,9 @@ def main() -> None:
             since_seq=since_seq,
             extra_tags=("cloud",) if cloud else (),
         )
-        if cloud and event in _CLOUD_SYNC_EVENTS:
-            _flush_cloud_sync(config, paths, native_id)
+        if cloud:
+            if event in _CLOUD_SYNC_EVENTS:
+                _flush_cloud_sync(config, paths, native_id)
         else:
             _schedule(config, paths, native_id)
     except Exception:
