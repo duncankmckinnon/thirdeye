@@ -188,7 +188,8 @@ def test_is_safe_id_rejects_traversal_and_drive_prefixes() -> None:
     assert is_safe_id("foo:bar") is False
 
 
-def test_read_update_lines_stops_before_incomplete_trailing_line(tmp_path: Path) -> None:
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+def test_read_update_lines_stops_before_incomplete_trailing_line(tmp_path: Path, sep: str) -> None:
     updates = tmp_path / "updates.jsonl"
     line1 = json.dumps(
         {
@@ -205,15 +206,15 @@ def test_read_update_lines_stops_before_incomplete_trailing_line(tmp_path: Path)
         }
     )
     partial = line2[:20]
-    updates.write_text(line1 + "\n" + partial, encoding="utf-8")
+    updates.write_bytes((line1 + sep + partial).encode("utf-8"))
 
     recs1, off1 = read_update_lines(updates, 0)
     assert len(recs1) == 1
     assert recs1[0].update["content"] == "first"
-    assert off1 == len((line1 + "\n").encode("utf-8"))
+    assert off1 == len((line1 + sep).encode("utf-8"))
 
     # Finish writing line2 with newline and resume from off1.
-    updates.write_text(line1 + "\n" + line2 + "\n", encoding="utf-8")
+    updates.write_bytes((line1 + sep + line2 + sep).encode("utf-8"))
     recs2, off2 = read_update_lines(updates, off1)
     assert len(recs2) == 1
     assert recs2[0].update["content"] == "second"
