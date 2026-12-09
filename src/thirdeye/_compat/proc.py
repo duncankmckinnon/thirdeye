@@ -11,7 +11,9 @@ kill the process being probed, so ``pid_alive`` probes via ``OpenProcess`` /
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,7 @@ if IS_WINDOWS:
     import ctypes
     from ctypes import wintypes
 
+    _PROCESS_TERMINATE = 0x0001
     _PROCESS_SYNCHRONIZE = 0x00100000
     _WAIT_TIMEOUT = 0x00000102
 
@@ -29,6 +32,8 @@ if IS_WINDOWS:
     _kernel32.OpenProcess.restype = wintypes.HANDLE
     _kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     _kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    _kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    _kernel32.TerminateProcess.restype = wintypes.BOOL
     _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     _kernel32.CloseHandle.restype = wintypes.BOOL
 
@@ -37,6 +42,7 @@ def spawn_detached(
     argv: list[str],
     *,
     cwd: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
     stdin: Any = subprocess.DEVNULL,
     stdout: Any = subprocess.DEVNULL,
     stderr: Any = subprocess.DEVNULL,
@@ -52,6 +58,8 @@ def spawn_detached(
         }
     else:
         extra = {"start_new_session": True, "close_fds": True}
+    if env is not None:
+        extra["env"] = dict(env)
     return subprocess.Popen(
         argv,
         cwd=cwd,
@@ -66,6 +74,7 @@ def spawn_and_wait(
     argv: list[str],
     *,
     cwd: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
     timeout_s: float = 3.0,
     stdin: Any = subprocess.DEVNULL,
     stdout: Any = subprocess.DEVNULL,
@@ -80,6 +89,7 @@ def spawn_and_wait(
     child = spawn_detached(
         argv,
         cwd=cwd,
+        env=env,
         stdin=stdin,
         stdout=stdout,
         stderr=stderr,
@@ -105,6 +115,8 @@ def _pid_alive_windows(pid: int) -> bool:
 
 def pid_alive(pid: int) -> bool:
     """Return whether ``pid`` names a live process, without disturbing it."""
+    if pid <= 0:
+        return False
     if IS_WINDOWS:
         return _pid_alive_windows(pid)
     try:
@@ -113,4 +125,27 @@ def pid_alive(pid: int) -> bool:
         return False
     except PermissionError:
         return True
+    return True
+
+
+def _terminate_pid_windows(pid: int) -> bool:
+    handle = _kernel32.OpenProcess(_PROCESS_TERMINATE, False, pid)
+    if not handle:
+        return False
+    try:
+        return bool(_kernel32.TerminateProcess(handle, 0))
+    finally:
+        _kernel32.CloseHandle(handle)
+
+
+def terminate_pid(pid: int) -> bool:
+    """Terminate ``pid`` cleanly if running, returning whether a signal succeeded."""
+    if pid <= 0:
+        return False
+    if IS_WINDOWS:
+        return _terminate_pid_windows(pid)
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return False
     return True

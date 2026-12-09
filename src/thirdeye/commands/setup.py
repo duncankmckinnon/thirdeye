@@ -5,6 +5,7 @@ from typing import cast
 
 import click
 
+from thirdeye._compat.service import ServiceError
 from thirdeye.commands import add as add_commands
 from thirdeye.commands import logfire_cmd, skill
 from thirdeye.config import Config
@@ -12,6 +13,11 @@ from thirdeye.logfire_auth import LogfireAuthError
 from thirdeye.platforms.antigravity.install import AntigravityPlatform
 from thirdeye.platforms.base import Platform
 from thirdeye.platforms.codex.install import CodexPlatform
+from thirdeye.platforms.cursor.cloud.cli_helpers import enable_cloud_watch
+from thirdeye.platforms.cursor.cloud.service import (
+    cloud_watch_service_status,
+    install_cloud_watch_service,
+)
 
 _PLATFORM_LABELS = {
     "claude": "Claude Code",
@@ -192,6 +198,47 @@ def _configure_logfire() -> str:
     return "enabled"
 
 
+def _configure_cloud_agents() -> str:
+    config = Config.load()
+    svc = cloud_watch_service_status(config)
+    if svc.installed and svc.running:
+        click.echo(f"  Cloud background watcher: already running ({svc.backend})")
+        return f"already running ({svc.backend})"
+
+    if svc.installed and not svc.running:
+        click.echo(f"  Cloud background watcher is installed ({svc.backend}) but stopped")
+        if not click.confirm("Start the Cloud background watcher?", default=True):
+            return "installed (stopped)"
+        try:
+            if config.persisted_cursor_settings().api_key:
+                started = install_cloud_watch_service(config)
+            else:
+                _, started = enable_cloud_watch(config, interactive=True)
+        except (ValueError, ServiceError) as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(f"  Cloud background watcher started ({started.backend})")
+        return f"enabled ({started.backend})"
+
+    if not click.confirm(
+        "Enable automatic background monitoring for Grok Build / Cursor Cloud Agents?",
+        default=False,
+    ):
+        click.echo("  Skipped Cloud Agents monitoring")
+        return "skipped"
+
+    try:
+        settings, installed = enable_cloud_watch(config, interactive=True)
+    except (ValueError, ServiceError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo("  Saved Cloud API credentials (********)")
+    if settings.admin_api_key:
+        click.echo("  Saved Admin API key (********)")
+    click.echo(f"  Cloud background watcher enabled ({installed.backend})")
+    if installed.log_path:
+        click.echo(f"  Watcher log: {installed.log_path}")
+    return f"enabled ({installed.backend})"
+
+
 @click.command(help="Interactively configure tracing, agent skills, and Logfire export.")
 def setup() -> None:
     """Walk through the complete thirdeye setup flow."""
@@ -229,6 +276,9 @@ def setup() -> None:
     else:
         logfire_status = "dependencies unavailable"
 
+    click.echo("\nCloud Agents")
+    cloud_status = _configure_cloud_agents()
+
     click.echo("\nSetup complete.")
     if all_configured:
         labels = ", ".join(_PLATFORM_LABELS[name] for name in all_configured)
@@ -237,3 +287,4 @@ def setup() -> None:
         click.echo("  Tracing: no platforms configured")
     click.echo(f"  Skills: {skills_status}")
     click.echo(f"  Logfire: {logfire_status}")
+    click.echo(f"  Cloud Agents: {cloud_status}")

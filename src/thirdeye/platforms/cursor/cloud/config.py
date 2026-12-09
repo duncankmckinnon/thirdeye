@@ -90,19 +90,22 @@ def load_cursor_cloud_config(config: Config | None = None) -> CursorCloudConfig:
     yaml_cursor = _read_cursor_section(resolved.config_file)
 
     api_key = (
-        _clean_str(os.environ.get("THIRDEYE_CURSOR_API_KEY"))
+        _clean_str(os.environ.get("THIRDEYE_GROK_CLOUD_API_KEY"))
+        or _clean_str(os.environ.get("THIRDEYE_CURSOR_API_KEY"))
         or _clean_str(os.environ.get("CURSOR_API_KEY"))
         or _clean_str(getattr(attr_cursor, "api_key", None))
         or _clean_str(yaml_cursor.get("api_key"))
     )
     admin_api_key = (
-        _clean_str(os.environ.get("THIRDEYE_CURSOR_ADMIN_API_KEY"))
+        _clean_str(os.environ.get("THIRDEYE_GROK_ADMIN_API_KEY"))
+        or _clean_str(os.environ.get("THIRDEYE_CURSOR_ADMIN_API_KEY"))
         or _clean_str(os.environ.get("CURSOR_ADMIN_API_KEY"))
         or _clean_str(getattr(attr_cursor, "admin_api_key", None))
         or _clean_str(yaml_cursor.get("admin_api_key"))
     )
     raw_base = (
-        _clean_str(os.environ.get("THIRDEYE_CURSOR_API_BASE"))
+        _clean_str(os.environ.get("THIRDEYE_GROK_CLOUD_API_BASE"))
+        or _clean_str(os.environ.get("THIRDEYE_CURSOR_API_BASE"))
         or _clean_str(getattr(attr_cursor, "api_base", None))
         or _clean_str(yaml_cursor.get("api_base"))
         or DEFAULT_CURSOR_API_BASE

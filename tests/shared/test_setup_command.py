@@ -58,7 +58,7 @@ def test_setup_multiselects_agents_skills_and_logfire(
     result = CliRunner().invoke(
         main,
         ["setup"],
-        input="1,3\nall\ny\n",
+        input="1,3\nall\ny\nn\n",
     )
 
     assert result.exit_code == 0, result.output
@@ -80,7 +80,7 @@ def test_setup_can_skip_agent_and_skill_multiselects(
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: True)
 
-    result = CliRunner().invoke(main, ["setup"], input="none\nnone\nn\n")
+    result = CliRunner().invoke(main, ["setup"], input="none\nnone\nn\nn\n")
 
     assert result.exit_code == 0, result.output
     assert all(not platform.install.called for platform in platforms.values())
@@ -96,12 +96,13 @@ def test_setup_does_not_ask_about_already_configured_agents(
     monkeypatch.setattr("thirdeye.commands.setup._install_new_skills", lambda _: "up to date")
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
 
-    result = CliRunner().invoke(main, ["setup"])
+    result = CliRunner().invoke(main, ["setup"], input="n\n")
 
     assert result.exit_code == 0, result.output
     assert "All supported agents are already configured" in result.output
     assert "Configure tracing for [" not in result.output
     assert all(not platform.install.called for platform in platforms.values())
+    assert "Cloud Agents: skipped" in result.output
 
 
 def test_setup_installs_only_new_skills(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -119,7 +120,7 @@ def test_setup_installs_only_new_skills(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
     existing = skill._install_one("use-thirdeye", Path(".claude/skills/use-thirdeye"), force=False)
 
-    result = CliRunner().invoke(main, ["setup"], input="none\nall\n")
+    result = CliRunner().invoke(main, ["setup"], input="none\nall\nn\n")
 
     assert result.exit_code == 0, result.output
     assert "already installed" not in result.output
@@ -153,7 +154,7 @@ def test_setup_offers_to_replace_a_foreign_codex_notifier(
     monkeypatch.setattr("thirdeye.commands.setup.add_commands._resolve_platform", resolve)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
 
-    result = CliRunner().invoke(main, ["setup"], input="2\ny\nnone\n")
+    result = CliRunner().invoke(main, ["setup"], input="2\ny\nnone\nn\n")
 
     assert result.exit_code == 0, result.output
     assert "existing-notifier" in result.output
@@ -182,7 +183,7 @@ def test_setup_preserves_foreign_codex_notifier_when_declined(
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
 
-    result = CliRunner().invoke(main, ["setup"], input="2\nn\nnone\n")
+    result = CliRunner().invoke(main, ["setup"], input="2\nn\nnone\nn\n")
 
     assert result.exit_code == 0, result.output
     assert "Skipped Codex tracing" in result.output
@@ -199,7 +200,7 @@ def test_setup_keeps_existing_logfire_token_by_default(
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: True)
     Config.load().write_logfire_settings(LogfireSettings(enabled=True, token="old-token"))
 
-    result = CliRunner().invoke(main, ["setup"], input="n\n")
+    result = CliRunner().invoke(main, ["setup"], input="n\nn\n")
 
     assert result.exit_code == 0, result.output
     assert "already configured" in result.output
@@ -215,7 +216,7 @@ def test_setup_can_replace_existing_logfire_token(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.mint_write_token", lambda: "new-token")
     Config.load().write_logfire_settings(LogfireSettings(enabled=True, token="old-token"))
 
-    result = CliRunner().invoke(main, ["setup"], input="y\n")
+    result = CliRunner().invoke(main, ["setup"], input="y\nn\n")
 
     assert result.exit_code == 0, result.output
     assert Config.load().logfire.token == "new-token"
@@ -248,7 +249,7 @@ def test_setup_can_enable_an_existing_disabled_logfire_token(
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: True)
     Config.load().write_logfire_settings(LogfireSettings(enabled=False, token="saved-token"))
 
-    result = CliRunner().invoke(main, ["setup"], input="n\ny\n")
+    result = CliRunner().invoke(main, ["setup"], input="n\ny\nn\n")
 
     assert result.exit_code == 0, result.output
     assert Config.load().logfire.enabled is True
@@ -282,7 +283,7 @@ def test_setup_can_install_copilot_tracing(monkeypatch: pytest.MonkeyPatch) -> N
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
 
-    result = CliRunner().invoke(main, ["setup"], input="4\nnone\n")
+    result = CliRunner().invoke(main, ["setup"], input="4\nnone\nn\n")
 
     assert result.exit_code == 0, result.output
     platforms["copilot"].install.assert_called_once()
@@ -300,7 +301,7 @@ def test_setup_can_install_antigravity_tracing_and_plugin_skills(
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
 
-    result = CliRunner().invoke(main, ["setup"], input="5\nall\n")
+    result = CliRunner().invoke(main, ["setup"], input="5\nall\nn\n")
 
     assert result.exit_code == 0, result.output
     platforms["antigravity"].install.assert_called_once()
@@ -315,9 +316,123 @@ def test_setup_can_install_grok_tracing_and_skills(monkeypatch: pytest.MonkeyPat
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
 
-    result = CliRunner().invoke(main, ["setup"], input="6\nall\n")
+    result = CliRunner().invoke(main, ["setup"], input="6\nall\nn\n")
 
     assert result.exit_code == 0, result.output
     platforms["grok"].install.assert_called_once()
     assert "Installed tracing for Grok Build" in result.output
     assert Path(".grok/skills/use-thirdeye").is_symlink()
+
+
+def test_setup_enables_cloud_background_watcher_interactively(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from thirdeye._compat import service as compat_service
+    from thirdeye._compat.service import ServiceStatus
+    from thirdeye.config import CursorSettings
+
+    platforms = {name: _fake_platform(name, installed=True) for name in _ALL_PLATFORMS}
+    _fake_resolver(monkeypatch, platforms)
+    monkeypatch.setattr("thirdeye.commands.setup._install_new_skills", lambda _: "up to date")
+    monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
+
+    installed_specs: list[object] = []
+
+    def _fake_status(spec: object, *, backend: str | None = None) -> ServiceStatus:
+        return ServiceStatus(
+            backend="launchd",
+            installed=False,
+            running=False,
+            unit_path=Path("fake.plist"),
+            log_path=spec.log_path,  # type: ignore[attr-defined]
+        )
+
+    def _fake_install(spec: object, *, backend: str | None = None) -> ServiceStatus:
+        installed_specs.append(spec)
+        return ServiceStatus(
+            backend="launchd",
+            installed=True,
+            running=True,
+            pid=9001,
+            unit_path=Path("fake.plist"),
+            log_path=spec.log_path,  # type: ignore[attr-defined]
+        )
+
+    monkeypatch.setattr(compat_service, "service_status", _fake_status)
+    monkeypatch.setattr(compat_service, "install_service", _fake_install)
+
+    result = CliRunner().invoke(
+        main,
+        ["setup"],
+        input="y\ncrsr_setup_key\nadm_setup_key\n",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Cloud Agents: enabled (launchd)" in result.output
+    assert "crsr_setup_key" not in result.output
+    assert "adm_setup_key" not in result.output
+    assert len(installed_specs) == 1
+    assert Config.load().persisted_cursor_settings() == CursorSettings(
+        api_key="crsr_setup_key",
+        admin_api_key="adm_setup_key",
+    )
+
+
+def test_setup_uses_env_cloud_key_and_reports_already_running_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from thirdeye._compat import service as compat_service
+    from thirdeye._compat.service import ServiceStatus
+
+    platforms = {name: _fake_platform(name, installed=True) for name in _ALL_PLATFORMS}
+    _fake_resolver(monkeypatch, platforms)
+    monkeypatch.setattr("thirdeye.commands.setup._install_new_skills", lambda _: "up to date")
+    monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
+    monkeypatch.setenv("THIRDEYE_GROK_CLOUD_API_KEY", "env_cloud_secret")
+
+    monkeypatch.setattr(
+        compat_service,
+        "service_status",
+        lambda spec, *, backend=None: ServiceStatus(
+            backend="systemd",
+            installed=False,
+            running=False,
+            unit_path=Path("fake.service"),
+            log_path=spec.log_path,
+        ),
+    )
+    monkeypatch.setattr(
+        compat_service,
+        "install_service",
+        lambda spec, *, backend=None: ServiceStatus(
+            backend="systemd",
+            installed=True,
+            running=True,
+            pid=1111,
+            unit_path=Path("fake.service"),
+            log_path=spec.log_path,
+        ),
+    )
+
+    res_env = CliRunner().invoke(main, ["setup"], input="y\n")
+    assert res_env.exit_code == 0, res_env.output
+    assert "Cloud Agents: enabled (systemd)" in res_env.output
+    assert "env_cloud_secret" not in res_env.output
+    assert Config.load().persisted_cursor_settings().api_key == "env_cloud_secret"
+
+    monkeypatch.setattr(
+        compat_service,
+        "service_status",
+        lambda spec, *, backend=None: ServiceStatus(
+            backend="systemd",
+            installed=True,
+            running=True,
+            pid=1111,
+            unit_path=Path("fake.service"),
+            log_path=spec.log_path,
+        ),
+    )
+    res_running = CliRunner().invoke(main, ["setup"])
+    assert res_running.exit_code == 0, res_running.output
+    assert "Cloud background watcher: already running (systemd)" in res_running.output
+    assert "Cloud Agents: already running (systemd)" in res_running.output

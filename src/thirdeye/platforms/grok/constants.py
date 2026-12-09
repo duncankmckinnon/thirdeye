@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 PLATFORM_NAME = "grok"
@@ -61,3 +62,24 @@ def default_hooks_file() -> Path:
 def sessions_dir() -> Path:
     """Root directory where Grok Build stores session transcripts and summaries."""
     return grok_home() / "sessions"
+
+
+def _is_truthy_env(environ: Mapping[str, str], name: str) -> bool:
+    return environ.get(name, "").strip().lower() in {"1", "true", "yes"}
+
+
+def is_cloud_hosting(env: Mapping[str, str] | None = None) -> bool:
+    """Return True when Grok / Cursor Cloud VM hosting is indicated by environment."""
+    environ = os.environ if env is None else env
+    for key in (
+        "THIRDEYE_GROK_CLOUD",
+        "GROK_CLOUD",
+        "THIRDEYE_CURSOR_CLOUD",
+        "CURSOR_CLOUD",
+    ):
+        if _is_truthy_env(environ, key):
+            return True
+    for key in ("GROK_TRACE_HOSTING", "CURSOR_TRACE_HOSTING"):
+        if environ.get(key, "").strip().lower() == "cloud":
+            return True
+    return False

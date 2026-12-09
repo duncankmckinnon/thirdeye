@@ -16,7 +16,7 @@ so `thirdeye events abc123` works as long as `abc123` is unambiguous.
 Use this when you need to enable, verify, or disable thirdeye tracing for a platform or Cloud VM so sessions are captured automatically:
 
 - [setup-and-tracing.md](references/setup-and-tracing.md) — installing `thirdeye`, interactive `thirdeye setup`, per-platform local hook registration (`add`/`remove`), Copilot archive capture, verifying live traces, and the `<thirdeye_home>` storage layout.
-- [grok-and-cloud-setup.md](references/grok-and-cloud-setup.md) — dedicated setup and explanation for each Grok Build and Cloud mode: Local Grok Build CLI (`grok`), Headless / Persistent Linux VMs (Grok Bot), Cursor / Grok Build Cloud Agents in-VM project hooks (`.cursor/hooks.json` + pure `/bin/sh` shim + `uv` environment), and Host-Side Cloud REST/SSE sync + Admin usage capture.
+- [grok-and-cloud-setup.md](references/grok-and-cloud-setup.md) — dedicated setup and explanation for each Grok Build and Cloud mode: Local Grok Build CLI (`grok`), Headless / Persistent Linux VMs (Grok Bot), Grok Build / Cursor Cloud Agents in-VM project hooks (`.grok/hooks/` + `.cursor/hooks.json` + pure `/bin/sh` shims + `uv` environment), automatic background watcher service (`thirdeye grok cloud enable` / `thirdeye setup`), and Host-Side Cloud REST/SSE sync + Admin usage capture.
 
 ```bash
 # Enable local hooks for a platform (or run `thirdeye setup`)
@@ -30,13 +30,16 @@ thirdeye add --grok
 # Install bundled thirdeye skills for an agent harness
 thirdeye skills add --grok    # .grok/skills (also supports --claude, --codex, or default .agents/skills)
 
-# Cursor / Grok Build Cloud Agents (in-VM project hooks & host-side REST/SSE sync)
-thirdeye cursor cloud init --with-environment
-thirdeye cursor cloud remove
-thirdeye cursor status
-thirdeye cursor sync
-thirdeye cursor watch
-thirdeye cursor sync-usage
+# Grok Build / Cursor Cloud Agents (automatic background watcher, in-VM hooks & REST/SSE sync)
+thirdeye grok cloud enable            # persist Cloud API keys and start OS background watcher
+thirdeye grok cloud status            # inspect Cloud API config & background watcher service
+thirdeye grok cloud disable           # stop and remove background watcher (--clear-keys removes saved keys)
+thirdeye grok cloud init --with-environment   # scaffold .grok/hooks/ + .cursor/ hooks & uv env
+thirdeye grok cloud remove
+thirdeye grok status                  # also aliased under `thirdeye cursor ...`
+thirdeye grok sync
+thirdeye grok watch
+thirdeye grok sync-usage
 
 # Copilot archive + derived state (watch is foreground-only; not started by add)
 thirdeye copilot status --source-home "$COPILOT_HOME"
