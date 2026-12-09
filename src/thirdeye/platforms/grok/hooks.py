@@ -14,7 +14,7 @@ import os
 import sys
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
@@ -24,7 +24,12 @@ from thirdeye.config import Config
 from thirdeye.env_capture import capture_env, env_to_tag
 from thirdeye.meta import read_meta, write_meta
 from thirdeye.paths import meta_path, session_dir
-from thirdeye.platforms.grok.constants import PLATFORM_NAME, STRIP_KEYS
+from thirdeye.platforms.grok.constants import (
+    PLATFORM_NAME,
+    STRIP_KEYS,
+    is_cloud_hosting,
+)
+from thirdeye.platforms.grok.install import should_skip_project_hook
 from thirdeye.platforms.grok.transcript import (
     latest_assistant_text_since,
     latest_turn_start_offset,
@@ -466,6 +471,7 @@ def _close_interrupted_turn(
             model_id=model_id,
             status="interrupted",
             turn_span_id_override=marker["turn_span_id"],
+            extra_attributes={"grok.hosting": "cloud"} if is_cloud_hosting() else None,
             committed_call_ids=committed_call_ids(committed_source),
             committed_tool_use_ids=committed_tool_use_ids(committed_source),
         )
@@ -474,6 +480,23 @@ def _close_interrupted_turn(
         pass
     finally:
         _delete_open_turn(sd, expected_turn_seq=marker["turn_seq"])
+
+
+def _ensure_cloud_tag(sd: Path, seq: int) -> None:
+    if not is_cloud_hosting():
+        return
+    try:
+        tagstore = TagStore(sd)
+        if "cloud" in tagstore.unique_tags():
+            return
+        tagstore.add(seq, "cloud", source="auto")
+        mp = meta_path(sd)
+        m = read_meta(mp)
+        if m is not None:
+            m.tag_count = tagstore.tagged_seq_count()
+            write_meta(mp, m)
+    except Exception:
+        pass
 
 
 def _handle_session_start(payload: dict[str, Any]) -> None:
@@ -526,25 +549,25 @@ def _handle_session_start(payload: dict[str, Any]) -> None:
     )
 
     captured = capture_env(config.capture_env_patterns)
-    if not captured:
-        return
-    tagstore = TagStore(sd)
-    added = False
-    for name, value in captured.items():
-        tag = env_to_tag(name, value)
-        if tag is None:
-            continue
-        tagstore.add(seq, tag, source="auto")
-        added = True
-    if added:
-        try:
-            mp = meta_path(sd)
-            m = read_meta(mp)
-            if m is not None:
-                m.tag_count = tagstore.tagged_seq_count()
-                write_meta(mp, m)
-        except Exception:
-            pass
+    if captured:
+        tagstore = TagStore(sd)
+        added = False
+        for name, value in captured.items():
+            tag = env_to_tag(name, value)
+            if tag is None:
+                continue
+            tagstore.add(seq, tag, source="auto")
+            added = True
+        if added:
+            try:
+                mp = meta_path(sd)
+                m = read_meta(mp)
+                if m is not None:
+                    m.tag_count = tagstore.tagged_seq_count()
+                    write_meta(mp, m)
+            except Exception:
+                pass
+    _ensure_cloud_tag(sd, seq)
 
 
 def _handle_user_prompt_submit(payload: dict[str, Any]) -> None:
@@ -617,6 +640,7 @@ def _handle_user_prompt_submit(payload: dict[str, Any]) -> None:
                 write_meta(mp, m)
     except Exception:
         pass
+    _ensure_cloud_tag(sd, seq)
 
     try:
         start_ts = SessionReader(sd).get_event(seq).get("ts", "")
@@ -865,6 +889,8 @@ def _handle_stop_like(payload: dict[str, Any], *, event_name: str) -> None:
         status = stop_to_status(event_name, payload, turn_completed)
 
         extra_attrs: dict[str, Any] = {"grok.stop_event": event_name}
+        if is_cloud_hosting():
+            extra_attrs["grok.hosting"] = "cloud"
         if payload.get("reason"):
             key = "grok.cancel_reason" if event_name == "StopCancelled" else "grok.reason"
             extra_attrs[key] = str(payload["reason"])
@@ -1085,9 +1111,14 @@ def dispatch(payload: dict[str, Any]) -> None:
         handler(payload)
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     """Fail-open hook entrypoint. Never writes to stdout and always exits 0."""
     try:
-        dispatch(_read_stdin())
+        payload = _read_stdin()
+        if not payload:
+            return
+        if should_skip_project_hook(argv, event=_event_name(payload)):
+            return
+        dispatch(payload)
     except Exception:
         pass

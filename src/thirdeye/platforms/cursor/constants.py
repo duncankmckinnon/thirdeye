@@ -123,8 +123,17 @@ def _is_truthy_env(environ: Mapping[str, str], name: str) -> bool:
 
 
 def is_cloud_hosting(env: Mapping[str, str] | None = None) -> bool:
-    """Return True when Cursor Cloud VM hosting is indicated by environment."""
+    """Return True when Cursor / Grok Cloud VM hosting is indicated by environment."""
     environ = os.environ if env is None else env
-    if _is_truthy_env(environ, "THIRDEYE_CURSOR_CLOUD") or _is_truthy_env(environ, "CURSOR_CLOUD"):
-        return True
-    return environ.get("CURSOR_TRACE_HOSTING", "").strip().lower() == "cloud"
+    for key in (
+        "THIRDEYE_GROK_CLOUD",
+        "GROK_CLOUD",
+        "THIRDEYE_CURSOR_CLOUD",
+        "CURSOR_CLOUD",
+    ):
+        if _is_truthy_env(environ, key):
+            return True
+    for key in ("GROK_TRACE_HOSTING", "CURSOR_TRACE_HOSTING"):
+        if environ.get(key, "").strip().lower() == "cloud":
+            return True
+    return False

@@ -115,13 +115,16 @@ and explanations of how each mode works:
 - **Headless / Persistent Linux VM (Grok Bot)**: Installs `thrdi` for the
   service user with `THIRDEYE_LOGFIRE_TOKEN` and `THIRDEYE_OTEL_SYNC=1` for
   non-interactive Logfire export.
-- **Cloud Agents — In-VM Project Hooks**: Scaffolds `.cursor/hooks.json`, a
-  zero-Python `/bin/sh` fail-open shim (`.cursor/hooks/thirdeye_hook.sh`), and
-  optional `uv` bootstrapping in `.cursor/environment.json` via
-  `thirdeye cursor cloud init --with-environment`.
-- **Cloud Agents — Host-Side REST/SSE Sync & Admin Usage**: Pulls active/past
-  Cloud runs and Team/Enterprise billing usage via `thirdeye cursor sync`,
-  `watch`, `sync-usage`, and `status`.
+- **Cloud Agents — In-VM Project Hooks**: Scaffolds `.grok/hooks/` and
+  `.cursor/hooks.json`, zero-Python `/bin/sh` fail-open shims, and optional
+  `uv` bootstrapping in `.cursor/environment.json` via
+  `thirdeye grok cloud init --with-environment` (also available as `thirdeye cursor cloud init`).
+- **Cloud Agents — Automatic Background Watcher & Host-Side REST/SSE Sync**:
+  `thirdeye setup` or `thirdeye grok cloud enable` persists keys in
+  `~/.thirdeye/config.yaml` and installs an OS background service (`launchd` on
+  macOS, `systemd --user` / detached fallback on Linux, Task Scheduler on
+  Windows) running `watch --service`. You can also invoke `thirdeye grok sync`,
+  `watch`, `sync-usage`, and `status` directly (or the `thirdeye cursor` aliases).
 
 ## Verify tracing is live
 
@@ -132,7 +135,8 @@ thirdeye list                      # JSON-per-line, newest first
 thirdeye list --tree               # human-readable
 thirdeye events <sid>              # events for one session
 thirdeye copilot status            # Copilot source health, pending spool/leases
-thirdeye cursor status             # Cursor local/project hooks, Cloud keys, high-water mark
+thirdeye grok status               # Grok/Cursor hooks, Cloud keys, background watcher, sync state
+thirdeye grok cloud status         # Background watcher service & Cloud sync summary
 ```
 
 `<sid>` accepts any unique prefix — usually 4-8 characters is enough.

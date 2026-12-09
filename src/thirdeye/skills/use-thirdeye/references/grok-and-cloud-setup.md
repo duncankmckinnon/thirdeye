@@ -9,8 +9,8 @@ Cloud Agent modes, with how each mode works and what it captures.
 | :--- | :--- | :--- | :--- |
 | **1. Local Grok Build CLI** | Developer workstation (`grok` CLI) | `thirdeye add --grok` | No (persists to `<thirdeye_home>`) |
 | **2. Headless / Persistent Linux VM (Grok Bot)** | Long-lived VM or service account | `thirdeye add --grok` + `THIRDEYE_LOGFIRE_TOKEN` | Recommended (no interactive OAuth) |
-| **3. Cloud Agents — In-VM Project Hooks** | Ephemeral Cloud Agent VMs | `thirdeye cursor cloud init --with-environment` + Runtime Secrets | Yes (`THIRDEYE_LOGFIRE_TOKEN` + `THIRDEYE_OTEL_SYNC=1`) |
-| **4. Cloud Agents — Host-Side REST/SSE & Usage** | Operator laptop or collector host | `THIRDEYE_CURSOR_API_KEY` + `thirdeye cursor sync\|watch\|sync-usage` | Optional (`--no-export` skips Logfire) |
+| **3. Cloud Agents — In-VM Project Hooks** | Ephemeral Cloud Agent VMs | `thirdeye grok cloud init --with-environment` + Runtime Secrets | Yes (`THIRDEYE_LOGFIRE_TOKEN` + `THIRDEYE_OTEL_SYNC=1`) |
+| **4. Cloud Agents — Automatic Background Watcher & Host Sync** | Operator laptop or collector host | `thirdeye setup` or `thirdeye grok cloud enable` (`watch --service`) | Optional (`--no-export` skips Logfire) |
 
 ---
 
@@ -105,7 +105,7 @@ for recent `logfire`, `otel`, or `export` errors.
 
 ---
 
-## 3. Cursor / Grok Build Cloud Agents — In-VM Project Hooks
+## 3. Grok Build / Cursor Cloud Agents — In-VM Project Hooks
 
 Use this when agents execute inside ephemeral Cloud VMs backed by your
 repository and you want rich in-VM hook capture (shell commands, file reads and
@@ -115,32 +115,36 @@ VM tears down.
 ### Setup in the repository
 
 ```bash
-thirdeye cursor cloud init --dir /path/to/repo --with-environment
+thirdeye grok cloud init --dir /path/to/repo --with-environment
 ```
 
-Commit the scaffolded `.cursor/` files (`.cursor/hooks.json`,
-`.cursor/hooks/thirdeye_hook.sh`, and `.cursor/environment.json`) to your
-repository's default branch.
+Commit the scaffolded `.grok/hooks/` and `.cursor/` files
+(`.grok/hooks/thirdeye.json`, `.grok/hooks/thirdeye_hook.sh`,
+`.cursor/hooks.json`, `.cursor/hooks/thirdeye_hook.sh`, and
+`.cursor/environment.json`) to your repository's default branch. (`thirdeye cursor cloud init` is an identical compatibility alias.)
 
 ### What it installs & why
 
-- **`.cursor/hooks.json`**: Registers the 14 Cloud-supported lifecycle events
+- **`.grok/hooks/thirdeye.json` & `.grok/hooks/thirdeye_hook.sh`**: Registers
+  the 13 passive Grok Build CLI/Cloud lifecycle events invoking
+  `sh .grok/hooks/thirdeye_hook.sh`, a pure POSIX `/bin/sh` fail-open shim that
+  resolves `thirdeye-grok-hook --project` when installed and exits `0` with zero
+  stdout when absent. When `THIRDEYE_GROK_CLOUD=1`, `GROK_CLOUD=1`,
+  `THIRDEYE_CURSOR_CLOUD=1`, `CURSOR_CLOUD=1`, or
+  `GROK_TRACE_HOSTING=cloud` / `CURSOR_TRACE_HOSTING=cloud` is set, sessions
+  are tagged `cloud` and turns record `grok.hosting = "cloud"`.
+- **`.cursor/hooks.json` & `.cursor/hooks/thirdeye_hook.sh`**: Registers the 14
+  Cloud-supported Agents Window lifecycle events
   (`beforeSubmitPrompt`, `afterAgentResponse`, `afterAgentThought`,
   `beforeShellExecution`, `afterShellExecution`, `beforeReadFile`,
   `afterFileEdit`, `preToolUse`, `postToolUse`, `postToolUseFailure`,
   `subagentStart`, `subagentStop`, `preCompact`, `stop`) invoking
-  `sh .cursor/hooks/thirdeye_hook.sh` with `"failClosed": false`.
-  Desktop/session-only events (`sessionStart`, `sessionEnd`,
-  `beforeMCPExecution`, `afterMCPExecution`, `beforeTabFileRead`,
-  `afterTabFileEdit`) are omitted.
-- **`.cursor/hooks/thirdeye_hook.sh`**: A pure POSIX `/bin/sh` fail-open shim
-  with zero `python3` or `pip` dependency. It checks `PATH`, `UV_TOOL_BIN_DIR`,
-  `XDG_BIN_HOME`, `$HOME/.local/bin`, and `$HOME/.cargo/bin` for
-  `thirdeye-cursor-hook`, `exec`s it with `--project` when found, and
-  otherwise returns valid permissive JSON (`{"continue": true, "permission": "allow"}`
-  for `beforeSubmitPrompt`, `{"permission": "allow"}` for `before*`/`preToolUse`,
-  and `{"continue": true}` otherwise) so contributors without `thrdi` are never
-  blocked. Also cleans up any legacy `thirdeye_hook.py` shim on reinstall.
+  `sh .cursor/hooks/thirdeye_hook.sh` with `"failClosed": false`. The `/bin/sh`
+  shim checks `PATH`, `UV_TOOL_BIN_DIR`, `XDG_BIN_HOME`, `$HOME/.local/bin`, and
+  `$HOME/.cargo/bin` for `thirdeye-cursor-hook`, `exec`s it with `--project`
+  when found, and otherwise returns valid permissive JSON so contributors without
+  `thrdi` are never blocked. Also cleans up any legacy `thirdeye_hook.py` shim on
+  reinstall.
 - **`.cursor/environment.json` (`--with-environment`)**: Creates or chains onto
   existing `install` commands (while preserving `start` and other keys) a
   subshell step that prepends `$HOME/.local/bin:$HOME/.cargo/bin` to `PATH`,
@@ -149,11 +153,9 @@ repository's default branch.
   standalone Python >= 3.11 automatically, this works even on custom Dockerfiles
   without system `python3` or `pip`.
 - **Local double-fire suppression (`--project`)**: When a developer runs
-  locally with global hooks already installed in `~/.cursor/hooks.json` for
-  that event, `--project` defers to the global hook so events are not recorded
-  twice — unless Cloud VM mode is active via `THIRDEYE_CURSOR_CLOUD=1`,
-  `CURSOR_CLOUD=1`, or `CURSOR_TRACE_HOSTING=cloud` (truthy `1`/`true`/`yes`,
-  or `cloud` for `CURSOR_TRACE_HOSTING`).
+  locally with global hooks already installed in `~/.grok/hooks/thirdeye.json`
+  or `~/.cursor/hooks.json` for that event, `--project` defers to the global
+  hook so events are not recorded twice — unless Cloud VM mode is active.
 
 ### Configure Runtime Secrets in Cloud Agent settings
 
@@ -161,53 +163,72 @@ repository's default branch.
 | :--- | :--- | :--- |
 | `THIRDEYE_LOGFIRE_TOKEN` | Yes (for export) | Authenticates headless OpenTelemetry export to Logfire. |
 | `THIRDEYE_OTEL_SYNC=1` | Yes in Cloud VMs | Flushes spans synchronously before the ephemeral VM exits. |
-| `THIRDEYE_CURSOR_CLOUD=1` | Yes | Disables local double-fire suppression and tags sessions `cloud`. |
+| `THIRDEYE_GROK_CLOUD=1` | Yes (Grok / Cloud) | Disables local double-fire suppression and tags sessions `cloud`. |
+| `THIRDEYE_CURSOR_CLOUD=1` | Recommended | Disables Cursor `.cursor/` project suppression and tags sessions `cloud`. |
 | `THIRDEYE_CURSOR_ADMIN_API_KEY` | Optional | Enables automatic Team/Enterprise Admin API usage/cost capture during and after runs. |
 
 ### Remove project hooks
 
 ```bash
-thirdeye cursor cloud remove --dir /path/to/repo
+thirdeye grok cloud remove --dir /path/to/repo
 ```
 
-Removes `thirdeye`'s entries from `.cursor/hooks.json` and deletes
-`.cursor/hooks/thirdeye_hook.sh` (plus any legacy `thirdeye_hook.py`).
+Removes `thirdeye`'s entries and shims from both `.grok/hooks/` and `.cursor/`.
 Intentionally leaves `.cursor/environment.json` untouched so unrelated
 container build steps are preserved.
 
 ---
 
-## 4. Cursor / Grok Build Cloud Agents — Host-Side REST/SSE Sync, Watch & Admin Usage
+## 4. Grok Build / Cursor Cloud Agents — Automatic Background Watcher & Host-Side REST/SSE Sync
 
-Use this on a developer laptop or collector host to pull Cloud Agent runs
-remotely via the Cloud Agents REST/SSE APIs and reconcile Team/Enterprise
-Admin API usage & billing — without needing in-VM hooks (or alongside them).
+Use this on a developer workstation or collector host to automatically monitor
+Cloud Agent runs and Admin usage in the background once set up — without
+keeping a terminal open or requiring in-VM hooks.
+
+### Automatic Background Watcher (Recommended)
+
+Run `thirdeye setup` and confirm the Cloud Agents prompt, or enable it directly:
+
+```bash
+thirdeye grok cloud enable [--api-key KEY] [--admin-api-key ADMIN_KEY] [--interval 15]
+thirdeye grok cloud status
+thirdeye grok cloud disable [--clear-keys]
+```
+
+*(Every `thirdeye grok ...` subcommand is also available under `thirdeye cursor ...`.)*
+
+How the background watcher runs:
+- **macOS (`launchd`)**: Installs `~/Library/LaunchAgents/io.thirdeye.cloud-watch.plist` (`KeepAlive`, `RunAtLoad`, `ThrottleInterval: 10`).
+- **Linux (`systemd --user`)**: Installs `~/.config/systemd/user/thirdeye-cloud-watch.service` (`Restart=on-failure`, `WantedBy=default.target`), or falls back to a detached background process when user systemd is unavailable (e.g. containers).
+- **Windows (`schtasks`)**: Registers an `ONLOGON` Task Scheduler entry invoking `<thirdeye_home>/state/thirdeye-cloud-watch.cmd`.
+- **Single-instance lock & live reload**: Runs `thirdeye grok watch --service`, holding `<thirdeye_home>/state/cloud-watch.lock`, writing logs to `<thirdeye_home>/logs/cloud-watch.log`, retrying transient boot/wake network failures, and reloading credentials/Logfire settings from `<thirdeye_home>/config.yaml` automatically.
 
 ### Configure API credentials
 
-Set credentials via environment variables or under `cursor:` in
-`<thirdeye_home>/config.yaml`:
+Set credentials via `thirdeye grok cloud enable` (persisted with `0600`
+permissions under `cursor:` in `<thirdeye_home>/config.yaml`) or environment
+variables:
 
 | Env var (primary / fallback) | `config.yaml` key (`cursor:`) | Purpose |
 | :--- | :--- | :--- |
-| `THIRDEYE_CURSOR_API_KEY` / `CURSOR_API_KEY` | `cursor.api_key` | Cloud Agents REST & SSE API authentication. |
-| `THIRDEYE_CURSOR_ADMIN_API_KEY` / `CURSOR_ADMIN_API_KEY` | `cursor.admin_api_key` | Team/Enterprise Admin API for usage & billing capture. |
-| `THIRDEYE_CURSOR_API_BASE` | `cursor.api_base` | Override API endpoint (default `https://api.cursor.com`; HTTPS required except loopback HTTP). |
+| `THIRDEYE_GROK_CLOUD_API_KEY` / `THIRDEYE_CURSOR_API_KEY` / `CURSOR_API_KEY` | `cursor.api_key` | Cloud Agents REST & SSE API authentication. |
+| `THIRDEYE_GROK_ADMIN_API_KEY` / `THIRDEYE_CURSOR_ADMIN_API_KEY` / `CURSOR_ADMIN_API_KEY` | `cursor.admin_api_key` | Team/Enterprise Admin API for usage & billing capture. |
+| `THIRDEYE_GROK_CLOUD_API_BASE` / `THIRDEYE_CURSOR_API_BASE` | `cursor.api_base` | Override API endpoint (default `https://api.cursor.com`; HTTPS required except loopback HTTP). |
 
-### Commands
+### Manual / Foreground Commands
 
 ```bash
-# Inspect local/project hook state, redacted key status, and sync high-water mark
-thirdeye cursor status
+# Inspect local/project hook state, redacted key status, watcher service, and sync high-water mark
+thirdeye grok status
 
 # One-shot REST sync of recent/new Cloud Agent runs (auto-reconciles Admin usage by default)
-thirdeye cursor sync [--agent-id ID] [--since ISO] [--limit 50] [--no-export] [--no-usage]
+thirdeye grok sync [--agent-id ID] [--since ISO] [--limit 50] [--no-export] [--no-usage]
 
-# Continuously poll Cloud Agent runs and stream active runs over SSE
-thirdeye cursor watch [--interval 5.0] [--agent-id ID] [--no-export] [--no-usage]
+# Continuously poll Cloud Agent runs and stream active runs over SSE in the foreground
+thirdeye grok watch [--interval 5.0] [--agent-id ID] [--no-export] [--no-usage]
 
 # Pull Team/Enterprise Admin usage & billing events directly (defaults to trailing 24h)
-thirdeye cursor sync-usage [--since ISO] [--until ISO] [--agent-id ID] [--no-export]
+thirdeye grok sync-usage [--since ISO] [--until ISO] [--agent-id ID] [--no-export]
 ```
 
 ### How it works

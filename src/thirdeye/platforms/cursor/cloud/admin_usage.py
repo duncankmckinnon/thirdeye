@@ -128,13 +128,15 @@ def resolve_admin_api_key(
 
     Resolution order:
     1. Explicit ``admin_api_key`` argument
-    2. ``THIRDEYE_CURSOR_ADMIN_API_KEY`` env var
-    3. ``CURSOR_ADMIN_API_KEY`` env var
-    4. ``config.cursor.admin_api_key`` attribute
-    5. ``config.yaml`` ``cursor.admin_api_key``
+    2. ``THIRDEYE_GROK_ADMIN_API_KEY`` env var
+    3. ``THIRDEYE_CURSOR_ADMIN_API_KEY`` env var
+    4. ``CURSOR_ADMIN_API_KEY`` env var
+    5. ``config.cursor.admin_api_key`` attribute
+    6. ``config.yaml`` ``cursor.admin_api_key``
     """
     candidates = (
         admin_api_key,
+        os.environ.get("THIRDEYE_GROK_ADMIN_API_KEY"),
         os.environ.get("THIRDEYE_CURSOR_ADMIN_API_KEY"),
         os.environ.get("CURSOR_ADMIN_API_KEY"),
         getattr(getattr(config, "cursor", None), "admin_api_key", None),
@@ -154,6 +156,7 @@ def resolve_api_base(
     """Resolve the Cursor Admin API base URL."""
     candidates = (
         api_base,
+        os.environ.get("THIRDEYE_GROK_CLOUD_API_BASE"),
         os.environ.get("THIRDEYE_CURSOR_API_BASE"),
         getattr(getattr(config, "cursor", None), "api_base", None),
         _read_cursor_yaml_section(config).get("api_base"),

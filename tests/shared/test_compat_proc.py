@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from thirdeye._compat.proc import pid_alive, spawn_and_wait, spawn_detached
+from thirdeye._compat.proc import pid_alive, spawn_and_wait, spawn_detached, terminate_pid
 
 
 def test_spawn_detached_child_completes(tmp_path: Path) -> None:
@@ -118,3 +119,34 @@ def test_spawn_and_wait_produces_zero_stdout_and_stderr(tmp_path: Path, capfd) -
     assert marker.is_file()
     assert captured.out == ""
     assert captured.err == ""
+
+
+def test_spawn_detached_passes_explicit_env(tmp_path: Path) -> None:
+    out = tmp_path / "env.txt"
+    process = spawn_detached(
+        [
+            sys.executable,
+            "-c",
+            "import os, sys; from pathlib import Path; Path(sys.argv[1]).write_text(os.environ.get('TE_PROC_TEST', ''), encoding='utf-8')",
+            str(out),
+        ],
+        env={**os.environ, "TE_PROC_TEST": "custom-env-value"},
+    )
+    assert process.wait(timeout=5) == 0
+    assert out.read_text(encoding="utf-8") == "custom-env-value"
+
+
+def test_terminate_pid_stops_running_process_and_handles_invalid_pids() -> None:
+    assert terminate_pid(0) is False
+    assert terminate_pid(-10) is False
+
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert pid_alive(process.pid) is True
+        assert terminate_pid(process.pid) is True
+        process.wait(timeout=5)
+        assert pid_alive(process.pid) is False
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=2)

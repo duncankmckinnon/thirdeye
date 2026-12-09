@@ -548,6 +548,79 @@ class TestWatchCloudAgents:
         assert sorted(stream_calls) == [("bc_a", "run_a"), ("bc_b", "run_b")]
         assert sleeps == [0.25]
 
+    def test_watch_survives_initial_api_error_and_stops_on_event(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stop_event = threading.Event()
+        calls = {"list_agents": 0}
+
+        class _FlakyClient:
+            def list_agents(self, *, cursor=None, limit=50) -> dict[str, Any]:
+                calls["list_agents"] += 1
+                if calls["list_agents"] == 1:
+                    raise CursorCloudApiError("network offline at boot", status_code=503)
+                stop_event.set()
+                return {"agents": []}
+
+        monkeypatch.setattr(watch_mod, "_SLEEP", lambda _s: None)
+        cfg = Config(root=tmp_path)
+        watch_cloud_agents(
+            cfg,
+            _FlakyClient(),  # type: ignore[arg-type]
+            interval=0.1,
+            export=False,
+            include_usage=False,
+            stop_event=stop_event,
+        )
+        assert calls["list_agents"] >= 2
+
+        err_log = tmp_path / "logs" / "usage-errors.jsonl"
+        assert err_log.is_file()
+        assert "network offline at boot" in err_log.read_text(encoding="utf-8")
+
+    def test_watch_reload_config_rotates_client_and_survives_missing_key(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from thirdeye.config import CursorSettings
+
+        seen_keys: list[str] = []
+        created_clients: list[Any] = []
+
+        class _FakeReloadClient:
+            def __init__(self, cloud_cfg: Any) -> None:
+                self.api_key = cloud_cfg.api_key
+                created_clients.append(self)
+
+            def list_agents(self, *, cursor=None, limit=50) -> dict[str, Any]:
+                seen_keys.append(self.api_key)
+                return {"agents": []}
+
+        monkeypatch.setattr(watch_mod, "CursorCloudClient", _FakeReloadClient)
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        cfg = Config.load().write_cursor_settings(CursorSettings(api_key="key_first"))
+
+        ticks = {"n": 0}
+
+        def _fake_sleep(_s: float) -> None:
+            ticks["n"] += 1
+            if ticks["n"] == 1:
+                cfg.write_cursor_settings(CursorSettings())  # Temporarily cleared
+            elif ticks["n"] == 2:
+                cfg.write_cursor_settings(CursorSettings(api_key="key_second"))
+
+        monkeypatch.setattr(watch_mod, "_SLEEP", _fake_sleep)
+        watch_cloud_agents(
+            cfg,
+            interval=0.1,
+            export=False,
+            include_usage=False,
+            max_cycles=3,
+            reload_config=True,
+        )
+        assert "key_first" in seen_keys
+        assert "key_second" in seen_keys
+        assert [c.api_key for c in created_clients] == ["key_first", "key_second"]
+
 
 class TestCliHelpers:
     def test_sync_watch_and_status_commands(
@@ -657,3 +730,95 @@ class TestCliHelpers:
         res_proj_status = runner.invoke(group, ["status"])
         assert res_proj_status.exit_code == 0, res_proj_status.output
         assert "present=True installed=True" in res_proj_status.output
+
+    def test_cloud_enable_disable_status_and_service_lock(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from thirdeye._compat import service as compat_service
+        from thirdeye._compat.locking import LockTimeout
+        from thirdeye._compat.service import ServiceStatus
+        from thirdeye.cli import main
+        from thirdeye.config import CursorSettings
+        from thirdeye.platforms.cursor.cloud import service as cloud_service
+
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        installed_specs: list[Any] = []
+        state = {"installed": False, "running": False, "pid": None}
+
+        def _fake_install(spec: Any, *, backend: str | None = None) -> ServiceStatus:
+            installed_specs.append(spec)
+            state.update({"installed": True, "running": True, "pid": 5555})
+            return ServiceStatus(
+                backend="launchd",
+                installed=True,
+                running=True,
+                pid=5555,
+                unit_path=tmp_path / "unit.plist",
+                log_path=spec.log_path,
+            )
+
+        def _fake_uninstall(spec: Any, *, backend: str | None = None) -> None:
+            state.update({"installed": False, "running": False, "pid": None})
+
+        def _fake_status(spec: Any, *, backend: str | None = None) -> ServiceStatus:
+            return ServiceStatus(
+                backend="launchd",
+                installed=bool(state["installed"]),
+                running=bool(state["running"]),
+                pid=state["pid"],
+                unit_path=tmp_path / "unit.plist",
+                log_path=spec.log_path,
+            )
+
+        monkeypatch.setattr(compat_service, "install_service", _fake_install)
+        monkeypatch.setattr(compat_service, "uninstall_service", _fake_uninstall)
+        monkeypatch.setattr(compat_service, "service_status", _fake_status)
+
+        runner = CliRunner()
+        res_en = runner.invoke(
+            main,
+            [
+                "grok",
+                "cloud",
+                "enable",
+                "--api-key",
+                "crsr_flag_secret",
+                "--admin-api-key",
+                "adm_flag_secret",
+                "--interval",
+                "20",
+            ],
+        )
+        assert res_en.exit_code == 0, res_en.output
+        assert "crsr_flag_secret" not in res_en.output
+        assert "adm_flag_secret" not in res_en.output
+        assert "running=True backend=launchd pid=5555" in res_en.output
+        assert len(installed_specs) == 1
+        spec_env_str = str(installed_specs[0].env)
+        assert "crsr_flag_secret" not in spec_env_str
+        assert "adm_flag_secret" not in spec_env_str
+
+        cfg = Config.load()
+        assert cfg.persisted_cursor_settings() == CursorSettings(
+            api_key="crsr_flag_secret",
+            admin_api_key="adm_flag_secret",
+        )
+
+        res_st = runner.invoke(main, ["cursor", "cloud", "status"])
+        assert res_st.exit_code == 0, res_st.output
+        assert "Cloud API key configured: True" in res_st.output
+        assert "running=True backend=launchd pid=5555" in res_st.output
+
+        res_dis = runner.invoke(main, ["grok", "cloud", "disable", "--clear-keys"])
+        assert res_dis.exit_code == 0, res_dis.output
+        assert "disabled" in res_dis.output
+        assert Config.load().persisted_cursor_settings() == CursorSettings()
+
+        # Verify acquire_watch_instance_lock writes and cleans PID, and rejects concurrent lock.
+        with cloud_service.acquire_watch_instance_lock(cfg):
+            pid_file = cloud_service.cloud_watch_pid_path(cfg)
+            assert pid_file.is_file()
+            with pytest.raises(LockTimeout):
+                with cloud_service.acquire_watch_instance_lock(cfg):
+                    pass
+        assert not cloud_service.cloud_watch_pid_path(cfg).exists()

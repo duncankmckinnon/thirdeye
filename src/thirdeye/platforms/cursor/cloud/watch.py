@@ -215,6 +215,13 @@ def _stream_active_runs(
             worker.join()
 
 
+def _sleep_interval(interval: float, stop_event: threading.Event | None) -> bool:
+    if stop_event is not None and _SLEEP is time.sleep:
+        return stop_event.wait(timeout=float(interval))
+    _SLEEP(float(interval))
+    return bool(stop_event and stop_event.is_set())
+
+
 def watch_cloud_agents(
     config: Config,
     client: CursorCloudClient | None = None,
@@ -226,6 +233,8 @@ def watch_cloud_agents(
     on_poll_tick: Callable[..., Any] | None = None,
     max_cycles: int | None = None,
     include_usage: bool = True,
+    stop_event: threading.Event | None = None,
+    reload_config: bool = False,
 ) -> None:
     """Poll Cursor Cloud agents and stream active runs until interrupted or max_cycles."""
     if not isinstance(interval, (int, float)) or isinstance(interval, bool):
@@ -235,9 +244,16 @@ def watch_cloud_agents(
     if max_cycles is not None and (isinstance(max_cycles, bool) or max_cycles < 0):
         raise ValueError("max_cycles must be a non-negative integer or None")
 
-    resolved_client = (
-        client if client is not None else CursorCloudClient(load_cursor_cloud_config(config))
-    )
+    current_cfg = config
+    resolved_client: CursorCloudClient | None
+    active_client_key: tuple[str | None, str] | None = None
+    if client is not None:
+        resolved_client = client
+    else:
+        cloud_cfg = load_cursor_cloud_config(current_cfg)
+        resolved_client = CursorCloudClient(cloud_cfg)
+        active_client_key = (cloud_cfg.api_key, cloud_cfg.api_base)
+
     if agent_id is not None:
         validate_agent_id(agent_id)
 
@@ -246,6 +262,7 @@ def watch_cloud_agents(
     active_threads: dict[tuple[str, str], threading.Thread] = {}
     run_windows: dict[str, tuple[str, str]] = {}
     newly_completed: list[str] = []
+    missing_key_logged = False
 
     def _resolve_run_since(aid: str, outcome: Any) -> str:
         from datetime import UTC, datetime, timedelta
@@ -261,7 +278,7 @@ def watch_cloud_agents(
                 if dt is not None:
                     return _format_utc_iso_ms(dt - timedelta(seconds=60))
         try:
-            meta = read_meta(meta_path(session_dir(config.root, _PLATFORM, aid)))
+            meta = read_meta(meta_path(session_dir(current_cfg.root, _PLATFORM, aid)))
         except Exception:
             meta = None
         if meta is not None and meta.started_at:
@@ -271,7 +288,7 @@ def watch_cloud_agents(
         return _format_utc_iso_ms(datetime.now(UTC) - timedelta(hours=1))
 
     def _combined_on_run_completed(aid: str, rid: str, outcome: Any) -> Any:
-        if scheduler is not None and resolve_admin_api_key(config):
+        if scheduler is not None and resolve_admin_api_key(current_cfg):
             since_ts = _resolve_run_since(aid, outcome)
             with scheduler_lock:
                 existing = run_windows.get(aid)
@@ -285,7 +302,7 @@ def watch_cloud_agents(
         return None
 
     def _run_due_settlements() -> None:
-        if scheduler is None or not resolve_admin_api_key(config):
+        if scheduler is None or not resolve_admin_api_key(current_cfg):
             return
         from thirdeye.writer import utc_iso_ms
 
@@ -303,7 +320,7 @@ def watch_cloud_agents(
                 if not due_since:
                     due_since = _resolve_run_since(due_aid, None)
                 res = sync_usage_window(
-                    config,
+                    current_cfg,
                     since=due_since,
                     until=utc_iso_ms(),
                     agent_id=due_aid,
@@ -316,7 +333,7 @@ def watch_cloud_agents(
                             run_windows.pop(due_aid, None)
             except Exception as exc:
                 log_capture_error(
-                    thirdeye_home=config.root,
+                    thirdeye_home=current_cfg.root,
                     phase="cursor_cloud_watch_usage",
                     error=exc,
                     platform=_PLATFORM,
@@ -324,27 +341,71 @@ def watch_cloud_agents(
                 )
 
     try:
-        sync_cloud_agents(
-            config,
-            resolved_client,
-            agent_id=agent_id,
-            export=export,
-            on_run_completed=_combined_on_run_completed,
-            include_usage=include_usage,
-        )
-        _stream_active_runs(
-            config,
-            resolved_client,
-            agent_id=agent_id,
-            export=export,
-            on_run_completed=_combined_on_run_completed,
-            active_threads=active_threads,
-        )
-        cycle = 1
-        while max_cycles is None or cycle <= max_cycles:
-            _SLEEP(float(interval))
+        try:
+            sync_cloud_agents(
+                current_cfg,
+                resolved_client,
+                agent_id=agent_id,
+                export=export,
+                on_run_completed=_combined_on_run_completed,
+                include_usage=include_usage,
+            )
+        except CursorCloudApiError as exc:
+            log_capture_error(
+                thirdeye_home=current_cfg.root,
+                phase="cursor_cloud_watch_sync",
+                error=exc,
+                platform=_PLATFORM,
+                session_id=agent_id or "",
+            )
+
+        if stop_event is None or not stop_event.is_set():
             _stream_active_runs(
-                config,
+                current_cfg,
+                resolved_client,
+                agent_id=agent_id,
+                export=export,
+                on_run_completed=_combined_on_run_completed,
+                active_threads=active_threads,
+            )
+
+        cycle = 1
+        while (max_cycles is None or cycle <= max_cycles) and (
+            stop_event is None or not stop_event.is_set()
+        ):
+            if _sleep_interval(interval, stop_event):
+                break
+            if reload_config:
+                current_cfg = Config.load(config.root)
+                if client is None:
+                    new_cloud_cfg = load_cursor_cloud_config(current_cfg)
+                    if not new_cloud_cfg.api_key:
+                        if not missing_key_logged:
+                            log_capture_error(
+                                thirdeye_home=current_cfg.root,
+                                phase="cursor_cloud_watch_config",
+                                message="Cloud API key is missing; skipping poll cycle until configured",
+                                platform=_PLATFORM,
+                                session_id=agent_id or "",
+                            )
+                            missing_key_logged = True
+                        resolved_client = None
+                        _run_due_settlements()
+                        cycle += 1
+                        continue
+                    missing_key_logged = False
+                    new_key = (new_cloud_cfg.api_key, new_cloud_cfg.api_base)
+                    if resolved_client is None or new_key != active_client_key:
+                        resolved_client = CursorCloudClient(new_cloud_cfg)
+                        active_client_key = new_key
+
+            if resolved_client is None:
+                _run_due_settlements()
+                cycle += 1
+                continue
+
+            _stream_active_runs(
+                current_cfg,
                 resolved_client,
                 agent_id=agent_id,
                 export=export,
@@ -362,10 +423,10 @@ def watch_cloud_agents(
                 sync_kwargs["skip_runs"] = set(active_threads)
             summary: CloudSyncSummary | None = None
             try:
-                summary = sync_cloud_agents(config, resolved_client, **sync_kwargs)
+                summary = sync_cloud_agents(current_cfg, resolved_client, **sync_kwargs)
             except CursorCloudApiError as exc:
                 log_capture_error(
-                    thirdeye_home=config.root,
+                    thirdeye_home=current_cfg.root,
                     phase="cursor_cloud_watch_sync",
                     error=exc,
                     platform=_PLATFORM,
@@ -375,9 +436,11 @@ def watch_cloud_agents(
             if on_poll_tick is not None and summary is not None:
                 _invoke_poll_tick(on_poll_tick, cycle, summary)
             cycle += 1
-        if max_cycles is not None:
+
+        if max_cycles is not None or (stop_event is not None and stop_event.is_set()):
+            join_timeout = 2.0 if (stop_event is not None and stop_event.is_set()) else None
             for worker in list(active_threads.values()):
-                worker.join()
+                worker.join(timeout=join_timeout)
             _prune_finished_threads(active_threads)
             _run_due_settlements()
     except KeyboardInterrupt:

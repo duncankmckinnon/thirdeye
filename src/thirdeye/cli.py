@@ -10,6 +10,7 @@ from thirdeye.commands.capture_env import capture_env_group
 from thirdeye.commands.copilot import copilot_group
 from thirdeye.commands.cursor import cursor_group
 from thirdeye.commands.eval import eval_group
+from thirdeye.commands.grok import grok_group
 from thirdeye.commands.ingest import ingest
 from thirdeye.commands.logfire_cmd import logfire_group
 from thirdeye.commands.reads import event, events, list_sessions, search, show, stats, tail
@@ -32,6 +33,7 @@ main.add_command(remove)
 main.add_command(ingest)
 main.add_command(copilot_group)
 main.add_command(cursor_group)
+main.add_command(grok_group)
 main.add_command(list_sessions)
 main.add_command(show)
 main.add_command(events)

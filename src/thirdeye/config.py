@@ -58,11 +58,24 @@ def _clean_str(value: Any) -> str | None:
 
 @dataclass(frozen=True)
 class CursorSettings:
-    """Resolved Cursor Cloud & Admin API settings, from env vars or ``config.yaml``."""
+    """Resolved Cursor / Grok Build Cloud & Admin API settings."""
 
     api_key: str | None = field(default=None, repr=False)
     admin_api_key: str | None = field(default=None, repr=False)
     api_base: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        api_key = _clean_str(self.api_key)
+        admin_api_key = _clean_str(self.admin_api_key)
+        api_base = _clean_str(self.api_base)
+        if api_key:
+            payload["api_key"] = api_key
+        if admin_api_key:
+            payload["admin_api_key"] = admin_api_key
+        if api_base:
+            payload["api_base"] = api_base.rstrip("/") or api_base
+        return payload
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any] | None) -> CursorSettings:
@@ -116,13 +129,31 @@ def _read_config_yaml(config_file: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _has_secrets(data: dict[str, Any]) -> bool:
+    for section_key, secret_keys in (
+        ("logfire", ("token", "api_key")),
+        ("cursor", ("api_key", "admin_api_key")),
+    ):
+        section = data.get(section_key)
+        if isinstance(section, dict) and any(_clean_str(section.get(k)) for k in secret_keys):
+            return True
+    return False
+
+
 def _write_config_yaml(config_file: Path, data: dict[str, Any]) -> None:
+    import thirdeye._compat as _compat
+
     config_file.parent.mkdir(parents=True, exist_ok=True)
     tmp = config_file.with_suffix(config_file.suffix + ".tmp")
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         yaml.safe_dump(data, f, sort_keys=False)
         f.flush()
         os.fsync(f.fileno())
+    if not _compat.IS_WINDOWS and _has_secrets(data):
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
     fsops.replace(tmp, config_file)
 
 
@@ -163,17 +194,20 @@ class Config:
 
         base_cursor = CursorSettings.from_dict(raw.get("cursor"))
         cursor_api_key = (
-            _clean_str(os.environ.get("THIRDEYE_CURSOR_API_KEY"))
+            _clean_str(os.environ.get("THIRDEYE_GROK_CLOUD_API_KEY"))
+            or _clean_str(os.environ.get("THIRDEYE_CURSOR_API_KEY"))
             or _clean_str(os.environ.get("CURSOR_API_KEY"))
             or base_cursor.api_key
         )
         cursor_admin_api_key = (
-            _clean_str(os.environ.get("THIRDEYE_CURSOR_ADMIN_API_KEY"))
+            _clean_str(os.environ.get("THIRDEYE_GROK_ADMIN_API_KEY"))
+            or _clean_str(os.environ.get("THIRDEYE_CURSOR_ADMIN_API_KEY"))
             or _clean_str(os.environ.get("CURSOR_ADMIN_API_KEY"))
             or base_cursor.admin_api_key
         )
         raw_cursor_base = (
-            _clean_str(os.environ.get("THIRDEYE_CURSOR_API_BASE"))
+            _clean_str(os.environ.get("THIRDEYE_GROK_CLOUD_API_BASE"))
+            or _clean_str(os.environ.get("THIRDEYE_CURSOR_API_BASE"))
             or base_cursor.api_base
             or DEFAULT_CURSOR_API_BASE
         )
@@ -213,6 +247,30 @@ class Config:
         data["logfire"] = settings.to_dict()
         _write_config_yaml(self.config_file, data)
         return replace(self, logfire=settings)
+
+    def persisted_cursor_settings(self) -> CursorSettings:
+        """Read Cursor / Grok Cloud settings directly from ``config.yaml``."""
+        raw = _read_config_yaml(self.config_file)
+        return CursorSettings.from_dict(raw.get("cursor"))
+
+    def write_cursor_settings(self, settings: CursorSettings) -> Config:
+        """Persist ``settings`` under ``cursor:`` in config.yaml, preserving other keys."""
+        data = _read_config_yaml(self.config_file)
+        payload = settings.to_dict()
+        if payload:
+            data["cursor"] = payload
+        else:
+            data.pop("cursor", None)
+        _write_config_yaml(self.config_file, data)
+        resolved = CursorSettings(
+            api_key=_clean_str(settings.api_key),
+            admin_api_key=_clean_str(settings.admin_api_key),
+            api_base=(
+                (_clean_str(settings.api_base) or DEFAULT_CURSOR_API_BASE).rstrip("/")
+                or DEFAULT_CURSOR_API_BASE
+            ),
+        )
+        return replace(self, cursor=resolved)
 
     def write_capture_env_patterns(self, patterns: tuple[str, ...] | list[str]) -> Config:
         """Persist ``capture_env`` to config.yaml, preserving other top-level keys.

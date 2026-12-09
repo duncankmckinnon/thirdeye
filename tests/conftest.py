@@ -35,6 +35,8 @@ def _never_touch_real_platform_configs(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.delenv("COPILOT_HOME", raising=False)
     monkeypatch.delenv("GROK_HOME", raising=False)
     monkeypatch.delenv("GROK_HOOK_EVENT", raising=False)
+    monkeypatch.delenv("GROK_CLOUD", raising=False)
+    monkeypatch.delenv("GROK_TRACE_HOSTING", raising=False)
     monkeypatch.delenv("CURSOR_CLOUD", raising=False)
     monkeypatch.delenv("CURSOR_TRACE_HOSTING", raising=False)
     monkeypatch.delenv("CURSOR_API_KEY", raising=False)

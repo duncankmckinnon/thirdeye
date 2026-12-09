@@ -340,12 +340,56 @@ class TestCursorSettings:
         assert cfg.cursor.admin_api_key == "cursor-env-admin"
         assert cfg.cursor.api_base == "https://yaml.cursor.test"
 
-    def test_cursor_cli_registers_sync_watch_status(self) -> None:
+        monkeypatch.setenv("THIRDEYE_GROK_CLOUD_API_KEY", "grok-env-key")
+        monkeypatch.setenv("THIRDEYE_GROK_ADMIN_API_KEY", "grok-env-admin")
+        monkeypatch.setenv("THIRDEYE_GROK_CLOUD_API_BASE", "https://grok.example.test/")
+        cfg_grok = Config.load()
+        assert cfg_grok.cursor.api_key == "grok-env-key"
+        assert cfg_grok.cursor.admin_api_key == "grok-env-admin"
+        assert cfg_grok.cursor.api_base == "https://grok.example.test"
+
+    def test_write_and_clear_cursor_settings_preserves_other_keys_and_mode(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from thirdeye._compat import IS_WINDOWS
+        from thirdeye.config import CursorSettings, LogfireSettings
+
+        monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+        cfg = Config.load().write_logfire_settings(LogfireSettings(enabled=True, token="pylf_keep"))
+        updated = cfg.write_cursor_settings(
+            CursorSettings(
+                api_key="crsr_saved",
+                admin_api_key="adm_saved",
+                api_base="https://api.example.test/",
+            )
+        )
+        assert updated.cursor.api_key == "crsr_saved"
+        assert updated.cursor.admin_api_key == "adm_saved"
+        assert updated.cursor.api_base == "https://api.example.test"
+        assert updated.persisted_cursor_settings() == CursorSettings(
+            api_key="crsr_saved",
+            admin_api_key="adm_saved",
+            api_base="https://api.example.test",
+        )
+        assert updated.persisted_logfire_settings().token == "pylf_keep"
+        if not IS_WINDOWS:
+            assert (updated.config_file.stat().st_mode & 0o777) == 0o600
+
+        cleared = updated.write_cursor_settings(CursorSettings())
+        assert cleared.persisted_cursor_settings() == CursorSettings()
+        assert cleared.persisted_logfire_settings().token == "pylf_keep"
+
+    def test_cursor_and_grok_cli_register_cloud_commands(self) -> None:
         from click.testing import CliRunner
 
         from thirdeye.cli import main
 
-        res = CliRunner().invoke(main, ["cursor", "--help"])
-        assert res.exit_code == 0
-        for sub in ("cloud", "sync", "watch", "status"):
-            assert sub in res.output
+        for group_name in ("cursor", "grok"):
+            res = CliRunner().invoke(main, [group_name, "--help"])
+            assert res.exit_code == 0
+            for sub in ("cloud", "sync", "watch", "sync-usage", "status"):
+                assert sub in res.output
+            cloud_res = CliRunner().invoke(main, [group_name, "cloud", "--help"])
+            assert cloud_res.exit_code == 0
+            for sub in ("enable", "disable", "status", "init", "remove"):
+                assert sub in cloud_res.output
