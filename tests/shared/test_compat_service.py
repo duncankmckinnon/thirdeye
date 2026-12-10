@@ -239,3 +239,26 @@ def test_schtasks_install_status_and_uninstall(
     uninstall_service(spec, backend="schtasks")
     assert not installed.unit_path.exists()
     assert any(cmd[:2] == ["schtasks", "/Delete"] for cmd in calls)
+
+
+def test_vscode_user_settings_path_platforms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setattr(svc_mod.sys, "platform", "darwin")
+    assert svc_mod.vscode_user_settings_path() == (
+        tmp_path / "home" / "Library" / "Application Support" / "Code" / "User" / "settings.json"
+    )
+
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setattr(svc_mod.sys, "platform", "win32")
+    assert svc_mod.vscode_user_settings_path() == (
+        tmp_path / "appdata" / "Code" / "User" / "settings.json"
+    )
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setattr(svc_mod.sys, "platform", "linux")
+    assert svc_mod.vscode_user_settings_path("Code - Insiders") == (
+        tmp_path / "xdg" / "Code - Insiders" / "User" / "settings.json"
+    )

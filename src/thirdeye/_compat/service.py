@@ -63,6 +63,19 @@ def default_backend() -> str:
     return "systemd"
 
 
+def vscode_user_settings_path(variant: str = "Code") -> Path:
+    """Return the user ``settings.json`` path for VS Code on this OS."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / variant / "User" / "settings.json"
+    if sys.platform.startswith("win"):
+        appdata = os.environ.get("APPDATA", "").strip()
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return base / variant / "User" / "settings.json"
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg) if xdg else Path.home() / ".config"
+    return base / variant / "User" / "settings.json"
+
+
 def resolve_thirdeye_argv(*subargs: str) -> tuple[str, ...]:
     """Resolve an invocation of ``thirdeye`` suitable for a background service."""
     found = shutil.which("thirdeye")

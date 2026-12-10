@@ -32,7 +32,11 @@ def _never_touch_real_platform_configs(tmp_path: Path, monkeypatch: pytest.Monke
     # change what Config.load() and the adapters read.
     for key in [key for key in os.environ if key.startswith("THIRDEYE_")]:
         monkeypatch.delenv(key)
+    for key in [key for key in os.environ if key.startswith("COPILOT_OTEL_")]:
+        monkeypatch.delenv(key)
     monkeypatch.delenv("COPILOT_HOME", raising=False)
+    monkeypatch.delenv("COPILOT_CLOUD", raising=False)
+    monkeypatch.delenv("COPILOT_TRACE_HOSTING", raising=False)
     monkeypatch.delenv("GROK_HOME", raising=False)
     monkeypatch.delenv("GROK_HOOK_EVENT", raising=False)
     monkeypatch.delenv("GROK_CLOUD", raising=False)
@@ -46,6 +50,8 @@ def _never_touch_real_platform_configs(tmp_path: Path, monkeypatch: pytest.Monke
     # need a specific THIRDEYE_HOME still set their own over this one.
     monkeypatch.setenv("HOME", str(fake_home))
     monkeypatch.setenv("USERPROFILE", str(fake_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(fake_home / ".config"))
+    monkeypatch.setenv("APPDATA", str(fake_home / "AppData" / "Roaming"))
     monkeypatch.setenv("THIRDEYE_HOME", str(fake_home / ".thirdeye"))
     # Paths computed from the real home at import time, before this fixture
     # could redirect it. `codex.usage` binds its own copy of the sessions root.
