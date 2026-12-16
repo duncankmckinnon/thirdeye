@@ -45,7 +45,7 @@ def sync_file(
             extra["forked_from"] = session.forked_from
         count, ended = store_session(config, PLATFORM_NAME, session, extra=extra)
 
-    if config.logfire.enabled and config.logfire.token:
+    if config.exports(PLATFORM_NAME):
         from thirdeye.otel_export import export_turn
 
         for turn in to_export(ended, export, now):

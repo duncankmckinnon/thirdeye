@@ -28,8 +28,8 @@ thirdeye add --pi           # Pi
 
 `thirdeye add` is idempotent — running it twice for the same platform leaves
 the existing hook entries in place rather than duplicating them. For an
-interactive walkthrough that installs hooks, Logfire export, and bundled skills
-together, run `thirdeye setup`.
+interactive walkthrough that installs hooks, bundled skills, and export to
+Logfire or OpenTelemetry endpoints together, run `thirdeye setup`.
 
 Hook entries are written into each platform's own config file: Claude Code
 uses `~/.claude/settings.json`, Codex uses `~/.codex/config.toml`,
@@ -90,11 +90,11 @@ first time it finds any plugin, so that one start can take about 30 seconds.
 thirdeye opencode sync               # import every existing session
 thirdeye opencode sync --since 7d    # only recently updated sessions
 thirdeye opencode sync ses_abc123    # one session
-thirdeye opencode sync --export      # also send newly imported turns to Logfire
+thirdeye opencode sync --export      # also export newly imported turns
 ```
 
 `sync` is safe to repeat: it adds only what the store does not have. Without
-`--export` nothing from history is sent to Logfire, and turns imported that way
+`--export` nothing from history is exported, and turns imported that way
 are not exported later.
 
 - Each subagent is its own thirdeye session, with `parent_session_id` in its
@@ -116,11 +116,11 @@ thirdeye pi sync                          # import every existing session
 thirdeye pi sync --since 7d               # only recently updated sessions
 thirdeye pi sync <session-id>             # one session
 thirdeye pi sync --sessions-dir ./saved   # sessions kept somewhere else
-thirdeye pi sync --export                 # also send newly imported turns to Logfire
+thirdeye pi sync --export                 # also export newly imported turns
 ```
 
 `sync` is safe to repeat: it adds only what the store does not have. Without
-`--export` nothing from history is sent to Logfire, and turns imported that way
+`--export` nothing from history is exported, and turns imported that way
 are not exported later.
 
 - Sessions started with `--no-session` leave no file, so they are not captured.
@@ -133,7 +133,7 @@ are not exported later.
 - Costs are the ones Pi calculated. `!` commands are stored as `user_bash`
   events; `!!` commands are not stored.
 - Usage outside a turn (cache warming, `/compact`, branch summaries) counts in
-  `thirdeye usage` but is not exported to Logfire.
+  `thirdeye usage` but is not exported.
 
 ## GitHub Copilot capture
 
@@ -214,6 +214,34 @@ thirdeye grok cloud status         # Background watcher service & Cloud sync sum
 ```
 
 `<sid>` accepts any unique prefix — usually 4-8 characters is enough.
+
+## Exporting to an OpenTelemetry backend
+
+`thirdeye otel` sends newly completed turns to any OTLP/HTTP (protobuf) endpoint,
+with or without Logfire. gRPC is not supported. `thirdeye setup` walks a user
+through the same options interactively.
+
+```bash
+thirdeye otel enable --endpoint http://localhost:4318
+thirdeye otel enable --header x-api-key          # prompts for the value, hidden
+thirdeye otel enable --platform claude --platform codex   # only these; `all` resets
+thirdeye otel enable --content metadata          # no prompts, replies, or tool data
+thirdeye otel enable --name team --endpoint URL  # a second endpoint, own settings
+thirdeye otel test                               # one span to each, report the answers
+thirdeye otel status                             # settings and last failures
+thirdeye otel disable                            # all endpoints, or --name NAME
+thirdeye otel remove team
+```
+
+Options apply to the endpoint named `default` unless `--name` is given. Enabling
+sends session content off the machine, so confirm the endpoint and
+content level with the user first. Have the user type API keys at the prompt; do
+not put them in a command or print them. `config.yaml` holds them in plain text.
+`test` proves the endpoint accepts spans, not that the backend displays them.
+
+Without a saved configuration, set `THIRDEYE_OTEL_ENDPOINT` and, if needed,
+`THIRDEYE_OTEL_HEADERS` (`name=value,...`) and `THIRDEYE_OTEL_CONTENT`. The
+standard `OTEL_*` variables are ignored on purpose.
 
 ## Data layout
 

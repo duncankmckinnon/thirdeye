@@ -7,9 +7,10 @@ import click
 
 from thirdeye._compat.service import ServiceError
 from thirdeye.commands import add as add_commands
-from thirdeye.commands import logfire_cmd, skill
+from thirdeye.commands import logfire_cmd, prompts, skill
+from thirdeye.commands.export_setup import configure_exports
+from thirdeye.commands.prompts import Option
 from thirdeye.config import Config
-from thirdeye.logfire_auth import LogfireAuthError
 from thirdeye.platforms.antigravity.install import AntigravityPlatform
 from thirdeye.platforms.base import Platform
 from thirdeye.platforms.codex.install import CodexPlatform
@@ -48,40 +49,6 @@ def _skill_target_label(target: Path) -> str:
     return str(target)
 
 
-def _prompt_multiselect(
-    prompt: str,
-    choices: list[tuple[str, str]],
-    *,
-    default: str,
-) -> list[str]:
-    """Prompt for comma-separated choice numbers (plus ``all``/``none``)."""
-    for index, (_, label) in enumerate(choices, start=1):
-        click.echo(f"  {index}. {label}")
-
-    by_number = {str(index): key for index, (key, _) in enumerate(choices, start=1)}
-    valid_keys = {key.lower(): key for key, _ in choices}
-    while True:
-        raw = click.prompt(prompt, default=default).strip().lower()
-        if raw in {"", "none"}:
-            return []
-        if raw == "all":
-            return [key for key, _ in choices]
-        selected: list[str] = []
-        invalid: list[str] = []
-        for token in (part.strip() for part in raw.split(",")):
-            key = by_number.get(token) or valid_keys.get(token)
-            if key is None:
-                invalid.append(token)
-            elif key not in selected:
-                selected.append(key)
-        if not invalid:
-            return selected
-        click.echo(
-            f"  Invalid selection: {', '.join(invalid)}. "
-            "Enter comma-separated numbers, all, or none."
-        )
-
-
 def _install_tracing(platform_name: str, platform: Platform | None = None) -> bool:
     platform = platform or add_commands._resolve_platform(platform_name)
     if platform_name == "codex":
@@ -92,7 +59,7 @@ def _install_tracing(platform_name: str, platform: Platform | None = None) -> bo
                 "  Codex supports one notify program; replacing it may disable "
                 "features that depend on the current notifier."
             )
-            if not click.confirm(
+            if not prompts.confirm(
                 "Replace the existing Codex notifier and install thirdeye?",
                 default=False,
             ):
@@ -156,10 +123,12 @@ def _install_new_skills(platforms: list[str]) -> str:
         return "up to date" if not conflicts else "no new skills installed"
 
     choices = [
-        (key, f"{_skill_target_label(target)} ({len(missing)} new)")
+        Option(key, _skill_target_label(target), f"{len(missing)} new")
         for key, (target, missing) in missing_by_key.items()
     ]
-    selected = _prompt_multiselect("Install new skills in", choices, default="all")
+    selected = prompts.checkbox(
+        "Where would you like to install new skills?", choices, checked=missing_by_key
+    )
     if not selected:
         click.echo("  Skipped new agent skills")
         return "skipped"
@@ -173,39 +142,6 @@ def _install_new_skills(platforms: list[str]) -> str:
     return f"installed {installed} new"
 
 
-def _mint_logfire_token() -> str:
-    try:
-        return logfire_cmd.mint_write_token()
-    except LogfireAuthError as exc:
-        raise click.ClickException(str(exc)) from exc
-
-
-def _configure_logfire() -> str:
-    settings = Config.load().logfire
-
-    if settings.token:
-        state = "enabled" if settings.enabled else "disabled"
-        click.echo(f"  Logfire export is {state} with a saved token (********)")
-        if click.confirm("Change the saved Logfire write token?", default=False):
-            logfire_cmd.enable_with_token(_mint_logfire_token())
-            click.echo("  Updated the token and enabled Logfire export (********)")
-            return "token updated"
-        if settings.enabled:
-            return "already configured"
-        if click.confirm("Enable Logfire export with the saved token?", default=True):
-            logfire_cmd.enable_with_token(settings.token)
-            click.echo("  Logfire export enabled (token ********)")
-            return "enabled"
-        return "skipped"
-
-    if not click.confirm("Enable live Logfire export?", default=False):
-        click.echo("  Skipped Logfire export")
-        return "skipped"
-    logfire_cmd.enable_with_token(_mint_logfire_token())
-    click.echo("  Logfire export enabled (token ********)")
-    return "enabled"
-
-
 def _configure_cloud_agents() -> str:
     config = Config.load()
     svc = cloud_watch_service_status(config)
@@ -215,7 +151,7 @@ def _configure_cloud_agents() -> str:
 
     if svc.installed and not svc.running:
         click.echo(f"  Cloud background watcher is installed ({svc.backend}) but stopped")
-        if not click.confirm("Start the Cloud background watcher?", default=True):
+        if not prompts.confirm("Start the Cloud background watcher?", default=True):
             return "installed (stopped)"
         try:
             if config.persisted_cursor_settings().api_key:
@@ -227,7 +163,7 @@ def _configure_cloud_agents() -> str:
         click.echo(f"  Cloud background watcher started ({started.backend})")
         return f"enabled ({started.backend})"
 
-    if not click.confirm(
+    if not prompts.confirm(
         "Enable automatic background monitoring for Grok Build / Cursor Cloud Agents?",
         default=False,
     ):
@@ -247,7 +183,7 @@ def _configure_cloud_agents() -> str:
     return f"enabled ({installed.backend})"
 
 
-@click.command(help="Interactively configure tracing, agent skills, and Logfire export.")
+@click.command(help="Interactively configure tracing, agent skills, and live export.")
 def setup() -> None:
     """Walk through the complete thirdeye setup flow."""
     click.echo("Set up thirdeye\n")
@@ -260,10 +196,9 @@ def setup() -> None:
 
     available = [name for name in _PLATFORM_LABELS if name not in configured]
     if available:
-        selected = _prompt_multiselect(
-            "Configure tracing for",
-            [(name, _PLATFORM_LABELS[name]) for name in available],
-            default="none",
+        selected = prompts.checkbox(
+            "Which agents would you like to trace?",
+            [Option(name, _PLATFORM_LABELS[name]) for name in available],
         )
     else:
         selected = []
@@ -279,10 +214,10 @@ def setup() -> None:
     skills_status = _install_new_skills(all_configured)
 
     if logfire_cmd.is_available():
-        click.echo("\nPydantic Logfire")
-        logfire_status = _configure_logfire()
+        click.echo("\nLive export\n")
+        logfire_status, otel_status = configure_exports(_PLATFORM_LABELS)
     else:
-        logfire_status = "dependencies unavailable"
+        logfire_status = otel_status = "dependencies unavailable"
 
     click.echo("\nCloud Agents")
     cloud_status = _configure_cloud_agents()
@@ -295,4 +230,5 @@ def setup() -> None:
         click.echo("  Tracing: no platforms configured")
     click.echo(f"  Skills: {skills_status}")
     click.echo(f"  Logfire: {logfire_status}")
+    click.echo(f"  OpenTelemetry: {otel_status}")
     click.echo(f"  Cloud Agents: {cloud_status}")

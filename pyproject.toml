@@ -38,6 +38,8 @@ dependencies = [
   "zstandard>=0.22",
   "pyaml>=23.0",
   "tomli>=2.0",
+  # Arrow-key menus in `thirdeye setup`. Imported only when a menu is shown.
+  "questionary>=2.1",
 ]
 
 [project.urls]

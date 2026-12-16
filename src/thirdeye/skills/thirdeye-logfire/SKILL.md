@@ -8,6 +8,9 @@ description: Set up, verify, disable, or troubleshoot thirdeye's live Pydantic L
 Use thirdeye's built-in integration. Do not add application-level Logfire
 instrumentation when the request is only about exporting thirdeye traces.
 
+For any other OpenTelemetry backend, use `thirdeye otel` instead (see the
+`use-thirdeye` skill). Both can be on at once.
+
 ## Inspect before changing
 
 Run:

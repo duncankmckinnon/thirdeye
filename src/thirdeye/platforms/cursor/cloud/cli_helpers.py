@@ -13,6 +13,7 @@ import click
 
 from thirdeye._compat.locking import LockTimeout
 from thirdeye._compat.service import ServiceError, ServiceStatus
+from thirdeye.commands import prompts
 from thirdeye.config import Config, CursorSettings
 from thirdeye.platforms.cursor import install as cursor_install
 from thirdeye.platforms.cursor.cloud.admin_usage import (
@@ -66,7 +67,7 @@ def _validate_interval(_ctx: click.Context, _param: click.Parameter, value: floa
     "--no-export",
     is_flag=True,
     default=False,
-    help="Persist events locally without exporting turns to Logfire.",
+    help="Persist events locally without exporting turns.",
 )
 @click.option(
     "--no-usage",
@@ -119,7 +120,7 @@ def sync_cmd(
     "--no-export",
     is_flag=True,
     default=False,
-    help="Persist events locally without exporting turns to Logfire.",
+    help="Persist events locally without exporting turns.",
 )
 @click.option(
     "--no-usage",
@@ -243,7 +244,7 @@ def enable_cloud_watch(
         resolved_api_key = env_api_key
     if not resolved_api_key and interactive:
         resolved_api_key = _clean_opt(
-            click.prompt("Grok Build / Cursor Cloud API key", hide_input=True)
+            prompts.secret("Grok Build / Cursor Cloud API key:", prompts.required)
         )
         prompted_api_key = True
     if not resolved_api_key:
@@ -258,12 +259,7 @@ def enable_cloud_watch(
             resolved_admin_key = env_admin_key
         if not resolved_admin_key and interactive and (prompted_api_key or reconfigure):
             resolved_admin_key = _clean_opt(
-                click.prompt(
-                    "Admin API key (optional, Enter to skip)",
-                    default="",
-                    show_default=False,
-                    hide_input=True,
-                )
+                prompts.secret("Admin API key (optional, Enter to skip):", str)
             )
 
     raw_base = _clean_opt(api_base)
@@ -376,7 +372,7 @@ def status_cmd() -> None:
     "--no-export",
     is_flag=True,
     default=False,
-    help="Persist events locally without exporting turns to Logfire.",
+    help="Persist events locally without exporting turns.",
 )
 @click.option(
     "--no-usage",
@@ -547,7 +543,7 @@ def cloud_remove_cmd(project_dir: Path) -> None:
 
 @click.command(
     name="sync-usage",
-    help="Pull Cursor Team/Enterprise Admin API usage events into local sessions and Logfire.",
+    help="Pull Cursor Team/Enterprise Admin API usage events into local sessions and configured exports.",
 )
 @click.option(
     "--since",
@@ -568,7 +564,7 @@ def cloud_remove_cmd(project_dir: Path) -> None:
     "--no-export",
     is_flag=True,
     default=False,
-    help="Persist usage rows locally without exporting billing spans to Logfire.",
+    help="Persist usage rows locally without exporting billing spans.",
 )
 def sync_usage_cmd(
     since: str | None,

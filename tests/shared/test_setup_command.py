@@ -58,7 +58,7 @@ def test_setup_multiselects_agents_skills_and_logfire(
     result = CliRunner().invoke(
         main,
         ["setup"],
-        input="1,3\nall\ny\nn\n",
+        input="1,3\nall\n1\nn\n",
     )
 
     assert result.exit_code == 0, result.output
@@ -80,7 +80,7 @@ def test_setup_can_skip_agent_and_skill_multiselects(
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: True)
 
-    result = CliRunner().invoke(main, ["setup"], input="none\nnone\nn\nn\n")
+    result = CliRunner().invoke(main, ["setup"], input="none\nnone\n4\nn\n")
 
     assert result.exit_code == 0, result.output
     assert all(not platform.install.called for platform in platforms.values())
@@ -100,7 +100,7 @@ def test_setup_does_not_ask_about_already_configured_agents(
 
     assert result.exit_code == 0, result.output
     assert "All supported agents are already configured" in result.output
-    assert "Configure tracing for [" not in result.output
+    assert "Which agents would you like to trace?" not in result.output
     assert all(not platform.install.called for platform in platforms.values())
     assert "Cloud Agents: skipped" in result.output
 
@@ -206,7 +206,7 @@ def test_setup_keeps_existing_logfire_token_by_default(
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: True)
     Config.load().write_logfire_settings(LogfireSettings(enabled=True, token="old-token"))
 
-    result = CliRunner().invoke(main, ["setup"], input="n\nn\n")
+    result = CliRunner().invoke(main, ["setup"], input="\nn\n")
 
     assert result.exit_code == 0, result.output
     assert "already configured" in result.output
@@ -222,7 +222,7 @@ def test_setup_can_replace_existing_logfire_token(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.mint_write_token", lambda: "new-token")
     Config.load().write_logfire_settings(LogfireSettings(enabled=True, token="old-token"))
 
-    result = CliRunner().invoke(main, ["setup"], input="y\nn\n")
+    result = CliRunner().invoke(main, ["setup"], input="1\ny\nn\n")
 
     assert result.exit_code == 0, result.output
     assert Config.load().logfire.token == "new-token"
@@ -239,7 +239,7 @@ def test_setup_surfaces_logfire_auth_failure(monkeypatch: pytest.MonkeyPatch) ->
         MagicMock(side_effect=LogfireAuthError("login cancelled")),
     )
 
-    result = CliRunner().invoke(main, ["setup"], input="none\nnone\ny\n")
+    result = CliRunner().invoke(main, ["setup"], input="none\nnone\n1\n")
 
     assert result.exit_code != 0
     assert "login cancelled" in result.output
@@ -255,7 +255,7 @@ def test_setup_can_enable_an_existing_disabled_logfire_token(
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: True)
     Config.load().write_logfire_settings(LogfireSettings(enabled=False, token="saved-token"))
 
-    result = CliRunner().invoke(main, ["setup"], input="n\ny\nn\n")
+    result = CliRunner().invoke(main, ["setup"], input="1\nn\nn\n")
 
     assert result.exit_code == 0, result.output
     assert Config.load().logfire.enabled is True

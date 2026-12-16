@@ -1325,7 +1325,7 @@ def sync_usage_window(
                 state["cloud_agent_id"] = observed_agent_id
             _write_admin_state_unlocked(sd, state)
 
-        if export and config.logfire.enabled and config.logfire.token:
+        if export and config.exports(_PLATFORM):
             for accounting_payload, turn_match in exports_to_emit:
                 try:
                     if in_process_export:

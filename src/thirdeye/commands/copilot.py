@@ -670,7 +670,7 @@ def vscode_remove_cmd(settings_path: Path | None, variant: str, as_json: bool) -
 
 @vscode_group.command("sync", help="Ingest new spans from VS Code's Copilot OTel JSONL output.")
 @click.option("--outfile", type=click.Path(path_type=Path), default=None)
-@click.option("--no-export", is_flag=True, help="Record locally without queueing Logfire export.")
+@click.option("--no-export", is_flag=True, help="Record locally without queueing any export.")
 @click.option("--json", "as_json", is_flag=True, help="Output structured JSON.")
 def vscode_sync_cmd(outfile: Path | None, no_export: bool, as_json: bool) -> None:
     config = Config.load()

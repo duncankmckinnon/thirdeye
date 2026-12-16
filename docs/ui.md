@@ -91,8 +91,8 @@ stops the server.
 
 ## Logfire span tree
 
-With Logfire export enabled (see the project README), each session is also a
-Logfire trace whose spans nest the way the session view nests events: an
+With Logfire or [OpenTelemetry export](otel.md) enabled, each session is also a
+trace whose spans nest the way the session view nests events: an
 `agent-turn` contains a `chat` span, which contains `tool` spans.
 
 For local Cursor IDE and CLI sessions, a dispatched subagent is exported as its

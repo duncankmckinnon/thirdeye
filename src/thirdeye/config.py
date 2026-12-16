@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import yaml
 
@@ -118,6 +120,133 @@ class LogfireSettings:
         )
 
 
+# Names for the places a session can be exported to: `logfire`, or
+# `otel:<endpoint name>`.
+LOGFIRE = "logfire"
+OTEL_PREFIX = "otel:"
+DEFAULT_OTEL_NAME = "default"
+
+OTEL_CONTENT_FULL = "full"
+OTEL_CONTENT_METADATA = "metadata"
+
+
+def _coerce_pairs(value: Any) -> tuple[tuple[str, str], ...]:
+    if not isinstance(value, dict):
+        return ()
+    return tuple((str(k), str(v)) for k, v in value.items() if str(k).strip() and v is not None)
+
+
+def parse_otel_headers(raw: str) -> tuple[tuple[str, str], ...]:
+    """Parse the ``key=value,key2=value2`` form ``OTEL_EXPORTER_OTLP_HEADERS`` uses."""
+    pairs = []
+    for item in raw.split(","):
+        name, separator, value = item.partition("=")
+        if separator and name.strip():
+            pairs.append((unquote(name.strip()), unquote(value.strip())))
+    return tuple(pairs)
+
+
+@dataclass(frozen=True)
+class OtelSettings:
+    """One OTLP/HTTP endpoint (an entry of ``otel.endpoints`` in config.yaml).
+
+    ``headers`` usually carry an API key, so they are treated as secrets and
+    belong to ``endpoint``: they must not be sent anywhere else.
+    """
+
+    name: str = DEFAULT_OTEL_NAME
+    enabled: bool = False
+    endpoint: str | None = None
+    headers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    # Empty means every platform.
+    platforms: tuple[str, ...] = ()
+    content: str = OTEL_CONTENT_FULL
+    resource_attributes: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def destination(self) -> str:
+        return f"{OTEL_PREFIX}{self.name}"
+
+    @property
+    def traces_url(self) -> str | None:
+        """Where spans are posted. Like the OTel SDKs, a base URL gets ``/v1/traces``."""
+        if not self.endpoint:
+            return None
+        parts = urlsplit(self.endpoint)
+        path = parts.path.rstrip("/")
+        if not path.endswith("/v1/traces"):
+            path += "/v1/traces"
+        return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
+
+    def accepts(self, platform: str) -> bool:
+        return not self.platforms or platform in self.platforms
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "endpoint": self.endpoint,
+            "headers": dict(self.headers),
+            "platforms": list(self.platforms),
+            "content": self.content,
+            "resource_attributes": dict(self.resource_attributes),
+        }
+
+    @classmethod
+    def from_dict(cls, name: str, raw: Any) -> OtelSettings:
+        raw = raw if isinstance(raw, dict) else {}
+        content = raw.get("content", OTEL_CONTENT_FULL)
+        return cls(
+            name=name,
+            enabled=raw.get("enabled") is True,
+            endpoint=_clean_str(raw.get("endpoint")),
+            headers=_coerce_pairs(raw.get("headers")),
+            platforms=_coerce_patterns(raw.get("platforms")),
+            # A value we don't recognise must not send more than was intended.
+            content=content if content == OTEL_CONTENT_FULL else OTEL_CONTENT_METADATA,
+            resource_attributes=_coerce_pairs(raw.get("resource_attributes")),
+        )
+
+
+def _otel_from_yaml(data: dict[str, Any]) -> tuple[OtelSettings, ...]:
+    section = data.get("otel")
+    endpoints = section.get("endpoints") if isinstance(section, dict) else None
+    if not isinstance(endpoints, dict):
+        return ()
+    return tuple(OtelSettings.from_dict(str(name), raw) for name, raw in endpoints.items())
+
+
+def _otel_with_env(saved: tuple[OtelSettings, ...]) -> tuple[OtelSettings, ...]:
+    """Apply ``THIRDEYE_OTEL_*`` overrides, which describe the default endpoint.
+
+    Only thirdeye's own names are read. The standard ``OTEL_*`` variables in an
+    agent's shell describe the project being worked on, not where the user
+    wants their agent sessions sent.
+    """
+    endpoints = {settings.name: settings for settings in saved}
+    settings = endpoints.get(DEFAULT_OTEL_NAME, OtelSettings())
+    endpoint = _clean_str(os.environ.get("THIRDEYE_OTEL_ENDPOINT"))
+    if endpoint:
+        # Saved headers hold the saved endpoint's credentials.
+        headers = settings.headers if endpoint == settings.endpoint else ()
+        settings = replace(settings, endpoint=endpoint, headers=headers, enabled=True)
+    raw_headers = _clean_str(os.environ.get("THIRDEYE_OTEL_HEADERS"))
+    if raw_headers:
+        settings = replace(settings, headers=parse_otel_headers(raw_headers))
+    content = _clean_str(os.environ.get("THIRDEYE_OTEL_CONTENT"))
+    if content:
+        full = content.lower() == OTEL_CONTENT_FULL
+        settings = replace(settings, content=OTEL_CONTENT_FULL if full else OTEL_CONTENT_METADATA)
+    enabled = _parse_bool_env(os.environ.get("THIRDEYE_OTEL_ENABLED"))
+    if enabled:
+        settings = replace(settings, enabled=True)
+    if settings.endpoint:
+        endpoints[DEFAULT_OTEL_NAME] = settings
+    if enabled is False:
+        # Off means nothing is sent anywhere.
+        return tuple(replace(settings, enabled=False) for settings in endpoints.values())
+    return tuple(endpoints.values())
+
+
 def _read_config_yaml(config_file: Path) -> dict[str, Any]:
     if not config_file.exists():
         return {}
@@ -137,7 +266,7 @@ def _has_secrets(data: dict[str, Any]) -> bool:
         section = data.get(section_key)
         if isinstance(section, dict) and any(_clean_str(section.get(k)) for k in secret_keys):
             return True
-    return False
+    return any(endpoint.headers for endpoint in _otel_from_yaml(data))
 
 
 def _write_config_yaml(config_file: Path, data: dict[str, Any]) -> None:
@@ -163,6 +292,7 @@ class Config:
     capture_env_patterns: tuple[str, ...] = ()
     logfire: LogfireSettings = field(default_factory=LogfireSettings)
     cursor: CursorSettings = field(default_factory=CursorSettings)
+    otel: tuple[OtelSettings, ...] = ()
 
     @classmethod
     def load(cls, root: Path | None = None) -> Config:
@@ -222,7 +352,23 @@ class Config:
                 admin_api_key=cursor_admin_api_key,
                 api_base=cursor_api_base,
             ),
+            otel=_otel_with_env(_otel_from_yaml(raw)),
         )
+
+    def export_destinations(self, platform: str) -> tuple[str, ...]:
+        """Where sessions from ``platform`` are exported. Empty when nowhere."""
+        destinations = []
+        if self.logfire.enabled and self.logfire.token:
+            destinations.append(LOGFIRE)
+        destinations += [
+            endpoint.destination
+            for endpoint in self.otel
+            if endpoint.enabled and endpoint.endpoint and endpoint.accepts(platform)
+        ]
+        return tuple(destinations)
+
+    def exports(self, platform: str) -> bool:
+        return bool(self.export_destinations(platform))
 
     @property
     def traces_dir(self) -> Path:
@@ -247,6 +393,26 @@ class Config:
         data["logfire"] = settings.to_dict()
         _write_config_yaml(self.config_file, data)
         return replace(self, logfire=settings)
+
+    def otel_endpoint(self, destination: str) -> OtelSettings:
+        """The settings behind one ``otel:<name>`` destination."""
+        return next(settings for settings in self.otel if settings.destination == destination)
+
+    def persisted_otel_endpoints(self) -> dict[str, OtelSettings]:
+        """Read OTel endpoints by name from ``config.yaml`` without env overrides."""
+        saved = _otel_from_yaml(_read_config_yaml(self.config_file))
+        return {settings.name: settings for settings in saved}
+
+    def write_otel_endpoints(self, endpoints: Iterable[OtelSettings]) -> Config:
+        """Replace ``otel.endpoints`` in config.yaml, preserving other keys."""
+        endpoints = tuple(endpoints)
+        data = _read_config_yaml(self.config_file)
+        if endpoints:
+            data["otel"] = {"endpoints": {each.name: each.to_dict() for each in endpoints}}
+        else:
+            data.pop("otel", None)
+        _write_config_yaml(self.config_file, data)
+        return replace(self, otel=endpoints)
 
     def persisted_cursor_settings(self) -> CursorSettings:
         """Read Cursor / Grok Cloud settings directly from ``config.yaml``."""

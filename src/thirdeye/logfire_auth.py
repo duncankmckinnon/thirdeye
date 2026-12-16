@@ -7,6 +7,8 @@ from typing import Any
 
 import click
 
+from thirdeye.commands import prompts
+
 
 class LogfireAuthError(RuntimeError):
     """Logfire login or write-token minting failed."""
@@ -62,14 +64,15 @@ def _write_token_for_projects(
         project_name = str(projects[0]["project_name"])
         click.echo(f"Using Logfire project {organization}/{project_name}")
     else:
-        for index, project in enumerate(projects, start=1):
-            click.echo(f"  {index}. {project['organization_name']}/{project['project_name']}")
-        index = click.prompt(
-            "Select a Logfire project",
-            type=click.IntRange(1, len(projects)),
+        project = prompts.select(
+            "Which Logfire project would you like to use?",
+            [
+                prompts.Option(each, f"{each['organization_name']}/{each['project_name']}")
+                for each in projects
+            ],
         )
-        organization = str(projects[index - 1]["organization_name"])
-        project_name = str(projects[index - 1]["project_name"])
+        organization = str(project["organization_name"])
+        project_name = str(project["project_name"])
     try:
         creds = create_token(organization, project_name)
     except LogfireAuthError:
@@ -116,7 +119,7 @@ def _write_token_for_new_or_named_project(client: Any) -> str:
             "Open the Logfire UI to finish setup, then retry, "
             "or paste a gateway key in thirdeye ui settings"
         )
-    if not click.confirm(
+    if not prompts.confirm(
         "No writable Logfire projects were listed. Create or attach a project?",
         default=True,
     ):
@@ -128,16 +131,11 @@ def _write_token_for_new_or_named_project(client: Any) -> str:
         organization = organizations[0]
         click.echo(f"Using Logfire organization {organization}")
     else:
-        for index, name in enumerate(organizations, start=1):
-            click.echo(f"  {index}. {name}")
-        index = click.prompt(
-            "Select a Logfire organization",
-            type=click.IntRange(1, len(organizations)),
+        organization = prompts.select(
+            "Which Logfire organization would you like to use?",
+            [prompts.Option(name, name) for name in organizations],
         )
-        organization = organizations[index - 1]
-    project_name = str(click.prompt("Logfire project name", default="thirdeye")).strip()
-    if not project_name:
-        raise LogfireAuthError("a Logfire project name is required")
+    project_name = prompts.text("Logfire project name:", prompts.required, default="thirdeye")
     try:
         creds = client.create_write_token(organization, project_name)
     except Exception:

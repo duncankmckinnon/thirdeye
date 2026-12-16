@@ -294,15 +294,9 @@ def _already_exported_as_subagent(session_dir_: Path, turn_id: str) -> bool:
     subagent turn. Read-only: a stale/pending claim doesn't count here, only
     a confirmed send does, so a failed independent export still falls back
     to being embedded by the caller below."""
-    from thirdeye.otel_export import _turn_claim_path
+    from thirdeye.otel_export import turn_export_sent
 
-    try:
-        return (
-            _turn_claim_path(session_dir_, f"subagent:{turn_id}").read_text(encoding="utf-8")
-            == "sent"
-        )
-    except OSError:
-        return False
+    return turn_export_sent(session_dir_, f"subagent:{turn_id}")
 
 
 def resolve_subagent_export(

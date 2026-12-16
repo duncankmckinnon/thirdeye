@@ -363,7 +363,7 @@ def finalize_and_export_turn(
 
     if export:
         export_turn(config, sd, agent_id, _PLATFORM, cwd, turn)
-        return bool(config.logfire.enabled and config.logfire.token)
+        return config.exports(_PLATFORM)
     return False
 
 
