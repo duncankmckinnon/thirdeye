@@ -18,7 +18,8 @@ from thirdeye.platforms.cursor.cloud.service import (
     cloud_watch_service_status,
     install_cloud_watch_service,
 )
-from thirdeye.platforms.opencode.install import INSTALL_NOTE
+from thirdeye.platforms.opencode.install import INSTALL_NOTE as OPENCODE_INSTALL_NOTE
+from thirdeye.platforms.pi.install import INSTALL_NOTE as PI_INSTALL_NOTE
 
 _PLATFORM_LABELS = {
     "claude": "Claude Code",
@@ -28,6 +29,7 @@ _PLATFORM_LABELS = {
     "antigravity": "Antigravity",
     "grok": "Grok Build",
     "opencode": "OpenCode",
+    "pi": "Pi",
 }
 
 _SKILL_TARGET_LABELS = {
@@ -106,7 +108,9 @@ def _install_tracing(platform_name: str, platform: Platform | None = None) -> bo
             "`agy plugin enable thirdeye`."
         )
     if platform_name == "opencode":
-        click.echo(f"  {INSTALL_NOTE}")
+        click.echo(f"  {OPENCODE_INSTALL_NOTE}")
+    if platform_name == "pi":
+        click.echo(f"  {PI_INSTALL_NOTE}")
     return True
 
 
@@ -120,7 +124,7 @@ def _skill_targets(platforms: list[str]) -> list[Path]:
         targets.append(skill.antigravity_target())
     if "grok" in platforms:
         targets.append(skill.GROK_TARGET)
-    if "cursor" in platforms or "opencode" in platforms or not targets:
+    if {"cursor", "opencode", "pi"} & set(platforms) or not targets:
         targets.append(skill.DEFAULT_TARGET)
     return targets
 

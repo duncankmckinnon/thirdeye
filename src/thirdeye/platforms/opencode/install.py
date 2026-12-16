@@ -2,21 +2,15 @@
 
 from __future__ import annotations
 
-import json
-import os
-import tempfile
 from pathlib import Path
 
-import click
-
-from thirdeye._compat import fsops
-from thirdeye.platforms.base import Platform, resolve_command
 from thirdeye.platforms.opencode.constants import (
     DISPLAY_NAME,
     HOOK_BIN_NAME,
     PLATFORM_NAME,
     default_plugin_file,
 )
+from thirdeye.platforms.plugin_file import PluginFilePlatform, render
 
 # Shown after installing, by both `thirdeye add` and `thirdeye setup`. OpenCode 1
 # fetches its plugin SDK the first time it finds any plugin, and waits for it.
@@ -27,7 +21,6 @@ INSTALL_NOTE = (
 )
 
 _MARKER = "// thirdeye-opencode-plugin"
-_COMMAND_PLACEHOLDER = "__THIRDEYE_HOOK__"
 
 # One file serves both major versions: OpenCode 1 calls `server`, OpenCode 2
 # calls `setup`. It contains no capture logic. Every handler swallows its own
@@ -117,47 +110,15 @@ export default {
 
 
 def plugin_source(command: str) -> str:
-    return _PLUGIN_SOURCE.replace(_COMMAND_PLACEHOLDER, json.dumps(command))
+    return render(_PLUGIN_SOURCE, command)
 
 
-class OpenCodePlatform(Platform):
+class OpenCodePlatform(PluginFilePlatform):
     name = PLATFORM_NAME
     display_name = DISPLAY_NAME
+    marker = _MARKER
+    source = _PLUGIN_SOURCE
+    hook_bin = HOOK_BIN_NAME
 
     def __init__(self, plugin_file: Path | None = None) -> None:
-        self._plugin_file = plugin_file if plugin_file is not None else default_plugin_file()
-
-    @property
-    def plugin_file(self) -> Path:
-        return self._plugin_file
-
-    def _owns_plugin_file(self) -> bool:
-        try:
-            return fsops.read_text(self._plugin_file, encoding="utf-8").startswith(_MARKER)
-        except (OSError, UnicodeError):
-            return False
-
-    def install(self) -> None:
-        if self._plugin_file.exists() and not self._owns_plugin_file():
-            raise click.ClickException(
-                f"{self._plugin_file} exists and was not written by thirdeye; "
-                "move it aside and try again"
-            )
-        self._plugin_file.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(
-            dir=self._plugin_file.parent, prefix=f".{self._plugin_file.name}.", suffix=".tmp"
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write(plugin_source(resolve_command(HOOK_BIN_NAME)))
-            fsops.replace(tmp_name, self._plugin_file)
-        except BaseException:
-            fsops.unlink(Path(tmp_name), missing_ok=True)
-            raise
-
-    def uninstall(self) -> None:
-        if self._owns_plugin_file():
-            fsops.unlink(self._plugin_file, missing_ok=True)
-
-    def is_installed(self) -> bool:
-        return self._owns_plugin_file()
+        super().__init__(plugin_file if plugin_file is not None else default_plugin_file())

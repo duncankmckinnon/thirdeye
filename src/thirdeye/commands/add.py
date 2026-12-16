@@ -13,7 +13,10 @@ from thirdeye.platforms.codex.install import CodexPlatform
 from thirdeye.platforms.copilot.install import CopilotPlatform
 from thirdeye.platforms.cursor.install import CursorPlatform
 from thirdeye.platforms.grok.install import GrokPlatform
-from thirdeye.platforms.opencode.install import INSTALL_NOTE, OpenCodePlatform
+from thirdeye.platforms.opencode.install import INSTALL_NOTE as OPENCODE_INSTALL_NOTE
+from thirdeye.platforms.opencode.install import OpenCodePlatform
+from thirdeye.platforms.pi.install import INSTALL_NOTE as PI_INSTALL_NOTE
+from thirdeye.platforms.pi.install import PiPlatform
 
 PLATFORMS: dict[str, type[Platform]] = {
     "claude": ClaudePlatform,
@@ -23,6 +26,7 @@ PLATFORMS: dict[str, type[Platform]] = {
     "antigravity": AntigravityPlatform,
     "grok": GrokPlatform,
     "opencode": OpenCodePlatform,
+    "pi": PiPlatform,
 }
 
 # Config files that may still reference console scripts for platforms this
@@ -33,6 +37,7 @@ ORPHAN_CONFIG_PATHS: tuple[Path, ...] = (Path.home() / ".gemini" / "settings.jso
 
 
 def _platform_options(fn):
+    fn = click.option("--pi", "platform_flag", flag_value="pi", help="Pi.")(fn)
     fn = click.option("--opencode", "platform_flag", flag_value="opencode", help="OpenCode.")(fn)
     fn = click.option("--grok", "platform_flag", flag_value="grok", help="Grok Build.")(fn)
     fn = click.option(
@@ -129,7 +134,9 @@ def add(platform_flag: str | None, list_platforms: bool, force: bool) -> None:
             "`agy plugin enable thirdeye`."
         )
     if isinstance(platform, OpenCodePlatform):
-        click.echo(INSTALL_NOTE)
+        click.echo(OPENCODE_INSTALL_NOTE)
+    if isinstance(platform, PiPlatform):
+        click.echo(PI_INSTALL_NOTE)
 
 
 @click.command(help="Remove tracing hooks for an agentic platform.")
