@@ -230,6 +230,7 @@ __marimo__/
 .claude/
 .codex/
 .agents/
+.grok/
 .workbench/
 *docs/superpowers/*
 .superpowers/
