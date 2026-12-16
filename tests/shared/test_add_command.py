@@ -251,6 +251,7 @@ def test_platforms_dict_is_exactly_supported_platforms():
         "antigravity",
         "grok",
         "opencode",
+        "pi",
     }
 
 

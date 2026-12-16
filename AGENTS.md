@@ -30,10 +30,12 @@ uv run ruff check .
 - `config.py`, `paths.py`, `store.py`, `writer.py`, and `reader.py` define the
   durable local session store. Preserve the append-only event model.
 - `src/thirdeye/platforms/` contains harness-specific adapters:
-  `claude/`, `codex/`, `cursor/`, `copilot/`, `antigravity/`, `grok/`, and
-  `opencode/`. Adapters translate their
+  `claude/`, `codex/`, `cursor/`, `copilot/`, `antigravity/`, `grok/`,
+  `opencode/`, and `pi/`. Adapters translate their
   hook, transcript, or local-state inputs into the shared event/turn model;
-  do not leak platform-specific parsing into core modules.
+  do not leak platform-specific parsing into core modules. Adapters for
+  harnesses that keep whole sessions on disk (OpenCode, Pi) read them into
+  `platforms/snapshot.py` and share `snapshot_store.py` for storing them.
 - `src/thirdeye/tracing/model.py` is the generic, JSON-serializable turn
   envelope. Platform adapters build it; core export consumes it.
 - `otel_export.py` and `otel_worker.py` turn completed turns into OpenTelemetry

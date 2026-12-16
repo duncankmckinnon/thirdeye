@@ -23,6 +23,7 @@ thirdeye add --copilot      # GitHub Copilot
 thirdeye add --antigravity  # Google Antigravity (App, IDE, agy CLI)
 thirdeye add --grok         # Grok Build (grok CLI)
 thirdeye add --opencode     # OpenCode 1 and 2
+thirdeye add --pi           # Pi
 ```
 
 `thirdeye add` is idempotent — running it twice for the same platform leaves
@@ -71,6 +72,7 @@ thirdeye remove --copilot
 thirdeye remove --antigravity
 thirdeye remove --grok
 thirdeye remove --opencode
+thirdeye remove --pi
 ```
 
 ## OpenCode capture
@@ -101,6 +103,37 @@ are not exported later.
   closes the turn with its status and final text.
 - Tokens OpenCode spends on naming a session are not attached to any message in
   its database, so they are missing from thirdeye's usage totals.
+
+## Pi capture
+
+`thirdeye add --pi` writes one extension, `~/.pi/agent/extensions/thirdeye.js`
+(or under `$PI_CODING_AGENT_DIR`). The extension only reports that a session
+moved; thirdeye then reads Pi's own session file. Restart Pi, or run `/reload`
+in it, after installing.
+
+```bash
+thirdeye pi sync                          # import every existing session
+thirdeye pi sync --since 7d               # only recently updated sessions
+thirdeye pi sync <session-id>             # one session
+thirdeye pi sync --sessions-dir ./saved   # sessions kept somewhere else
+thirdeye pi sync --export                 # also send newly imported turns to Logfire
+```
+
+`sync` is safe to repeat: it adds only what the store does not have. Without
+`--export` nothing from history is sent to Logfire, and turns imported that way
+are not exported later.
+
+- Sessions started with `--no-session` leave no file, so they are not captured.
+  Subagent extensions often run Pi that way: thirdeye then has the tool call and
+  any usage it reported, but not the steps inside.
+- A `/fork` or `/clone` is its own thirdeye session, with `forked_from` in its
+  metadata. It holds only what was added after the fork, because the copied
+  history already belongs to the original.
+- Going back with `/tree` stays in the same session and starts a new turn.
+- Costs are the ones Pi calculated. `!` commands are stored as `user_bash`
+  events; `!!` commands are not stored.
+- Usage outside a turn (cache warming, `/compact`, branch summaries) counts in
+  `thirdeye usage` but is not exported to Logfire.
 
 ## GitHub Copilot capture
 

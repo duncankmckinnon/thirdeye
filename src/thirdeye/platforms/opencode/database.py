@@ -22,121 +22,14 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from thirdeye.tracing.model import TurnStatus, UsageDict
+from thirdeye.platforms.snapshot import ModelCall, Prompt, Session, ToolCall, Turn
+from thirdeye.tracing.model import UsageDict
 
 _BUSY_TIMEOUT_S = 5.0
-# Finish reasons after which the model is called again in the same turn.
-_CONTINUING_FINISHES = frozenset({"tool-calls", "unknown", ""})
 _ABORT_ERRORS = frozenset({"MessageAbortedError", "AbortError", "aborted", "interrupted"})
-_SETTLED_TOOL_STATUSES = frozenset({"completed", "error"})
-
-
-@dataclass
-class ToolCall:
-    id: str
-    name: str
-    status: str
-    start_ms: int
-    end_ms: int | None
-    input: Any = None
-    output: Any = None
-    error: str | None = None
-    child_session_id: str | None = None
-
-    @property
-    def settled(self) -> bool:
-        return self.status in _SETTLED_TOOL_STATUSES
-
-
-@dataclass
-class ModelCall:
-    """One model request: an assistant message, or a compaction."""
-
-    id: str
-    provider: str
-    model: str
-    agent: str
-    start_ms: int
-    end_ms: int | None
-    finish: str = ""
-    text: str = ""
-    reasoning: str = ""
-    tools: list[ToolCall] = field(default_factory=list)
-    usage: UsageDict = field(default_factory=lambda: UsageDict())
-    cost_usd: float | None = None
-    error: str | None = None
-    aborted: bool = False
-    kind: str = "chat"  # "chat" | "compaction"
-
-    @property
-    def is_final(self) -> bool:
-        """Whether OpenCode would not call the model again after this."""
-        if self.end_ms is None:
-            return False
-        return self.error is not None or self.finish not in _CONTINUING_FINISHES
-
-
-@dataclass
-class Prompt:
-    id: str
-    text: str
-    ts_ms: int
-    source: str = "user"  # "user" | "subagent" | "synthetic" | "compaction"
-    files: list[str] = field(default_factory=list)
-
-
-@dataclass
-class Turn:
-    """Everything between one prompt and OpenCode going idle."""
-
-    id: str
-    start_ms: int
-    prompts: list[Prompt] = field(default_factory=list)
-    calls: list[ModelCall] = field(default_factory=list)
-    # None while the turn may still be running.
-    status: TurnStatus | None = None
-    end_ms: int | None = None
-    error: str | None = None
-
-    @property
-    def last_activity_ms(self) -> int:
-        times = [self.start_ms, *(prompt.ts_ms for prompt in self.prompts)]
-        for call in self.calls:
-            times.append(call.end_ms or call.start_ms)
-            times.extend(tool.end_ms or tool.start_ms for tool in call.tools)
-        return max(times)
-
-    def close(self, *, end_ms: int | None = None) -> None:
-        """Settle a turn that OpenCode left without an explicit outcome."""
-        if self.status is not None:
-            return
-        last = self.calls[-1] if self.calls else None
-        if last is not None and last.aborted:
-            self.status = "interrupted"
-        elif last is not None and last.error is not None:
-            self.status = "errored"
-        elif last is not None and last.is_final:
-            self.status = "completed"
-        else:
-            self.status = "interrupted"
-        self.error = self.error or (last.error if last is not None else None)
-        self.end_ms = end_ms if end_ms is not None else self.last_activity_ms
-
-
-@dataclass
-class Session:
-    id: str
-    parent_id: str | None
-    cwd: str
-    title: str
-    version: str
-    created_ms: int
-    updated_ms: int
-    turns: list[Turn] = field(default_factory=list)
 
 
 def _loads(value: object) -> dict[str, Any]:

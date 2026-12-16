@@ -14,6 +14,7 @@ from thirdeye.commands.grok import grok_group
 from thirdeye.commands.ingest import ingest
 from thirdeye.commands.logfire_cmd import logfire_group
 from thirdeye.commands.opencode import opencode_group
+from thirdeye.commands.pi import pi_group
 from thirdeye.commands.reads import event, events, list_sessions, search, show, stats, tail
 from thirdeye.commands.setup import setup
 from thirdeye.commands.skill import skills_group
@@ -36,6 +37,7 @@ main.add_command(copilot_group)
 main.add_command(cursor_group)
 main.add_command(grok_group)
 main.add_command(opencode_group)
+main.add_command(pi_group)
 main.add_command(list_sessions)
 main.add_command(show)
 main.add_command(events)

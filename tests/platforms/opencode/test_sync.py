@@ -8,9 +8,9 @@ import pytest
 from thirdeye.config import Config, LogfireSettings
 from thirdeye.meta import read_meta
 from thirdeye.paths import meta_path, session_dir
-from thirdeye.platforms.opencode import sync as sync_module
 from thirdeye.platforms.opencode.database import OpenCodeDatabase
 from thirdeye.platforms.opencode.sync import now_ms, sync_session
+from thirdeye.platforms.snapshot_store import ABANDONED_AFTER_MS
 from thirdeye.reader import SessionReader
 from thirdeye.store import Store
 from thirdeye.turns import session_turns
@@ -289,7 +289,7 @@ def test_abandoned_turn_is_closed_on_import(tmp_path: Path, fake_db: FakeDatabas
     fake_db.v1_user("ses_a", "msg_1", "never answered", at=1_000)
     sync_session(config, OpenCodeDatabase(fake_db.path), "ses_a")
     assert _events(config)[-1]["data"]["status"] == "interrupted"
-    assert sync_module._ABANDONED_AFTER_MS == 3_600_000
+    assert ABANDONED_AFTER_MS == 3_600_000
 
 
 @pytest.mark.parametrize(
