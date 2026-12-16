@@ -76,6 +76,7 @@ thirdeye-cursor-hook = "thirdeye.platforms.cursor.hook:main"
 thirdeye-copilot-hook = "thirdeye.platforms.copilot.hooks:main"
 thirdeye-antigravity-hook = "thirdeye.platforms.antigravity.hooks:main"
 thirdeye-grok-hook = "thirdeye.platforms.grok.hooks:main"
+thirdeye-opencode-hook = "thirdeye.platforms.opencode.hooks:main"
 
 [build-system]
 requires = ["setuptools>=64", "setuptools-scm>=8", "wheel"]

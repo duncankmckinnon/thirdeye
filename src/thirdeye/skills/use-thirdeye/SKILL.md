@@ -1,11 +1,11 @@
 ---
 name: use-thirdeye
-description: Use when an agent needs to set up, verify, or remove thirdeye tracing hooks (Claude Code, Codex, Cursor local and Cloud Agents, GitHub Copilot, Antigravity, Grok Build CLI, or headless/remote VMs) or inspect, search, or evaluate past agent sessions captured by the thirdeye CLI — including Cloud Agent REST/SSE sync and Admin usage capture, debugging tool calls, analyzing token usage, reviewing session efficiency, and running evaluations.
+description: Use when an agent needs to set up, verify, or remove thirdeye tracing hooks (Claude Code, Codex, Cursor local and Cloud Agents, GitHub Copilot, Antigravity, Grok Build CLI, OpenCode, or headless/remote VMs) or inspect, search, or evaluate past agent sessions captured by the thirdeye CLI — including Cloud Agent REST/SSE sync and Admin usage capture, debugging tool calls, analyzing token usage, reviewing session efficiency, and running evaluations.
 ---
 
 ## Overview
 
-`thirdeye` (PyPI: `thrdi`) captures events from agentic tools (Claude Code, Codex, Cursor, GitHub Copilot, Antigravity, Grok Build)
+`thirdeye` (PyPI: `thrdi`) captures events from agentic tools (Claude Code, Codex, Cursor, GitHub Copilot, Antigravity, Grok Build, OpenCode)
 into a unified per-session event store on disk. Each session's data lives under
 `<thirdeye_home>/traces/<platform>/<sid>/` and contains a sequential log of all events the
 agent emitted during that session. Sessions are addressable by any unique prefix of their session ID,
@@ -26,6 +26,7 @@ thirdeye add --cursor
 thirdeye add --copilot
 thirdeye add --antigravity
 thirdeye add --grok
+thirdeye add --opencode
 
 # Install bundled thirdeye skills for an agent harness
 thirdeye skills add --grok    # .grok/skills (also supports --claude, --codex, or default .agents/skills)
@@ -54,6 +55,9 @@ thirdeye copilot reconcile
 thirdeye copilot watch --source-home "$COPILOT_HOME" --interval 1
 thirdeye copilot sync --export --source-home "$COPILOT_HOME"
 
+# OpenCode: import sessions from before thirdeye was installed (safe to repeat)
+thirdeye opencode sync --since 30d
+
 # Remove hooks
 thirdeye remove --claude
 thirdeye remove --codex
@@ -61,6 +65,7 @@ thirdeye remove --cursor
 thirdeye remove --copilot
 thirdeye remove --antigravity
 thirdeye remove --grok
+thirdeye remove --opencode
 ```
 
 ## Searching and retrieving session data

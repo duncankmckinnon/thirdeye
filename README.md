@@ -43,6 +43,7 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 | **Cursor** | Desktop | `thirdeye add --cursor` | Hooks + history · shell/MCP · cost |
 | **Antigravity** | Local | `thirdeye add --antigravity` | Plugin hooks · reasoning effort · cost |
 | **Copilot** | Local | `thirdeye add --copilot` | Hooks + archive sync · opt-in export |
+| **OpenCode** | Local | `thirdeye add --opencode` | Plugin + session database · V1 and V2 · subagents · cost · history import |
 
 > All local harnesses work across macOS, Linux, and Windows. For repo-embedded Cloud VM hooks run `thirdeye grok cloud init --with-environment`, and see the [Copilot Capture Guide](docs/copilot-capture.md) and [Windows Notes](docs/windows.md).
 
@@ -52,7 +53,7 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 
 ```mermaid
 flowchart LR
-    LOCAL["Local Agents<br/>(Claude · Codex · Grok · Cursor · Antigravity · Copilot)"] --> STORE["~/.thirdeye<br/>Append-Only Local Store"]
+    LOCAL["Local Agents<br/>(Claude · Codex · Grok · Cursor · Antigravity · Copilot · OpenCode)"] --> STORE["~/.thirdeye<br/>Append-Only Local Store"]
     CLOUD["Cloud Agents<br/>(In-VM Hooks or Auto Watcher)"] --> STORE
     STORE --> CLI["CLI & Web UI<br/>(list · search · usage · ui)"]
     STORE --> EVAL["Skills & Evals<br/>(thirdeye eval · review)"]
@@ -142,6 +143,7 @@ thirdeye list --tree                 # browse recent sessions & subagent hierarc
 thirdeye tail <id>                   # stream live events from an active session
 thirdeye search "timeout" --tag bug  # full-text search filtered by platform, repo, or tag
 thirdeye stats <id>                  # inspect turn timing, tool mix, and token breakdown
+thirdeye opencode sync               # import existing OpenCode sessions
 thirdeye usage                       # view local token and cost rollups across harnesses
 thirdeye ui                          # launch the local interactive web explorer
 thirdeye eval run <id> --using default --agent claude --background

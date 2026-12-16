@@ -30,7 +30,8 @@ uv run ruff check .
 - `config.py`, `paths.py`, `store.py`, `writer.py`, and `reader.py` define the
   durable local session store. Preserve the append-only event model.
 - `src/thirdeye/platforms/` contains harness-specific adapters:
-  `claude/`, `codex/`, `cursor/`, and `copilot/`. Adapters translate their
+  `claude/`, `codex/`, `cursor/`, `copilot/`, `antigravity/`, `grok/`, and
+  `opencode/`. Adapters translate their
   hook, transcript, or local-state inputs into the shared event/turn model;
   do not leak platform-specific parsing into core modules.
 - `src/thirdeye/tracing/model.py` is the generic, JSON-serializable turn

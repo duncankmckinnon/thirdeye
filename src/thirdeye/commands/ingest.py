@@ -15,7 +15,7 @@ from thirdeye.store import Store
 @click.option(
     "--platform",
     required=True,
-    help="Platform name (e.g. claude, codex, cursor, antigravity, grok).",
+    help="Platform name (e.g. claude, codex, cursor, antigravity, grok, opencode).",
 )
 @click.option("--session-id", default=None, help="Session ID. Generated if omitted.")
 @click.option("--cwd", default=None, help="Working directory for the session.")

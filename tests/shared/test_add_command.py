@@ -243,7 +243,15 @@ def test_ingest_still_works(tmp_path: Path):
 
 
 def test_platforms_dict_is_exactly_supported_platforms():
-    assert set(PLATFORMS) == {"claude", "codex", "cursor", "copilot", "antigravity", "grok"}
+    assert set(PLATFORMS) == {
+        "claude",
+        "codex",
+        "cursor",
+        "copilot",
+        "antigravity",
+        "grok",
+        "opencode",
+    }
 
 
 def test_platforms_dict_has_claude():
