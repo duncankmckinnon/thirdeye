@@ -432,6 +432,9 @@ def main(argv: list[str] | None = None) -> None:
     if not job_args and not drain:
         return
 
+    from thirdeye.otel_export import ignore_project_endpoints
+
+    ignore_project_endpoints()
     started = time.monotonic()
     primary_job: Path | None = Path(job_args[0]) if job_args else None
     primary_platform: str | None = None

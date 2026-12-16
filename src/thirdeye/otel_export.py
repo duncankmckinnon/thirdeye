@@ -198,6 +198,17 @@ def _silence_background_noise() -> None:
     logging.getLogger("opentelemetry").setLevel(logging.CRITICAL + 1)
 
 
+def ignore_project_endpoints() -> None:
+    """Keep sessions out of the telemetry of the project being worked on.
+
+    An export process inherits the agent's shell, and the Logfire SDK also sends
+    everything to these endpoints when they are set. Call this first in any
+    process that exports: the change is permanent, and unsafe once threads run.
+    """
+    for signal in ("", "TRACES_", "METRICS_", "LOGS_"):
+        os.environ.pop(f"OTEL_EXPORTER_OTLP_{signal}ENDPOINT", None)
+
+
 def _build_id_generator() -> Any:
     """Build a generator that lets us hand the SDK ids of our own choosing.
 

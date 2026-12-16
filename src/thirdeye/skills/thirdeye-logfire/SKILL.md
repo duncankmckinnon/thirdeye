@@ -56,6 +56,9 @@ Ensure tracing hooks are installed for each requested harness (`thirdeye add
 --codex`, `--claude`, or another supported platform). Logfire export does not
 create sessions by itself.
 
+An `OTEL_EXPORTER_OTLP_ENDPOINT` set in the agent's shell belongs to the project
+being worked on, so thirdeye ignores it and sends nothing there.
+
 ## Verify end to end
 
 After enabling, confirm status again, then complete a new agent turn. Export
