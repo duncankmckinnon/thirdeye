@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +18,9 @@ pytest.importorskip("logfire")
 
 from logfire.testing import TestExporter  # noqa: E402
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor  # noqa: E402
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import (  # noqa: E402
+    InMemorySpanExporter,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -1036,3 +1042,82 @@ class TestJobPermissionsAndEphemeralClaims:
         assert otel_worker._acquire_ephemeral_claim(job_path) is False
         assert claim_path.exists()
         assert json.loads(claim_path.read_text(encoding="utf-8"))["pid"] == os.getpid() + 1
+
+
+@pytest.fixture
+def project_endpoint(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, list[str]]]:
+    """A project's own OTLP endpoint, and the paths it receives requests on."""
+    received: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            received.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    monkeypatch.setenv("NO_PROXY", "*")
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}", received
+    server.shutdown()
+    thread.join()
+    server.server_close()
+
+
+class TestProjectTelemetry:
+    @pytest.mark.parametrize(
+        ("variable", "path"),
+        [
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
+            ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "/v1/traces"),
+        ],
+    )
+    def test_sessions_are_not_copied_to_the_projects_endpoint(
+        self,
+        home: Path,
+        enabled: None,
+        project_endpoint: tuple[str, list[str]],
+        monkeypatch: pytest.MonkeyPatch,
+        variable: str,
+        path: str,
+    ):
+        import logfire
+
+        exporter = InMemorySpanExporter()
+        configure = logfire.configure
+
+        def _offline(**options: Any) -> Any:
+            options.update(token=None, send_to_logfire=False, local=True)
+            processors = [SimpleSpanProcessor(exporter)]
+            return configure(**options, additional_span_processors=processors)
+
+        monkeypatch.setattr(logfire, "configure", _offline)
+        otel_export._state["id_generator"] = None
+        url, received = project_endpoint
+        monkeypatch.setenv(variable, url + path)
+
+        otel_worker.main([str(_write_job(home))])
+
+        names = [span.name for span in exporter.get_finished_spans()]
+        assert names == ["session", "invoke_agent"]
+        assert received == []
+
+    def test_copilot_transport_ignores_the_projects_endpoint_too(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        from thirdeye.platforms.copilot import export_transport
+
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
+        seen: list[str | None] = []
+        monkeypatch.setattr(
+            export_transport,
+            "run",
+            lambda _path: seen.append(os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")),
+        )
+        export_transport.main(["job.json"])
+        assert seen == [None]

@@ -436,6 +436,7 @@ def run(path: Path) -> None:
 def main(argv: list[str] | None = None) -> None:
     values = sys.argv[1:] if argv is None else argv
     if values:
+        otel_export.ignore_project_endpoints()
         run(Path(values[0]))
 
 
