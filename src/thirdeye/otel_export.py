@@ -70,14 +70,15 @@ import sys
 import time
 import warnings
 from collections import Counter
-from contextvars import ContextVar
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 from datetime import datetime
-from functools import lru_cache
+from functools import lru_cache, wraps
 from pathlib import Path
 from typing import Any
 
 from thirdeye._compat import fsops, proc
-from thirdeye.config import Config
+from thirdeye.config import LOGFIRE, OTEL_PREFIX, Config
 from thirdeye.ids import new_ulid
 from thirdeye.paths import otel_jobs_dir, otel_state_path
 from thirdeye.span_ids import (
@@ -96,6 +97,14 @@ from thirdeye.usage.errlog import log_capture_error
 # path must reach *that* object, since setting a slot on any other one would
 # silently do nothing.
 _state: dict[str, Any] = {"attempted": False, "instance": None, "id_generator": None}
+# OTLP destinations by (settings, platform), so each platform keeps its own
+# service name. Each one is only ever used by one thread at a time.
+_otlp_destinations: dict[Any, Any] = {}
+_otlp_id_generators: dict[str, Any] = {}
+
+# Which destination the export running right now is for. Set only by
+# `_per_destination`; everything below reads it rather than passing it along.
+_destination: ContextVar[str] = ContextVar("export_destination", default=LOGFIRE)
 
 _ATTR_PRIMITIVES = (str, bool, int, float)
 # Logfire's own convention for telling its backend which JSON-encoded string
@@ -236,7 +245,13 @@ def _build_id_generator() -> Any:
 
 
 def _id_generator() -> Any:
-    """This process's generator instance, created on first use and cached."""
+    """The current destination's generator, created on first use and cached.
+
+    Destinations are exported to in parallel, so each needs its own pending id.
+    """
+    destination = _destination.get()
+    if destination != LOGFIRE:
+        return _otlp_id_generators.setdefault(destination, _build_id_generator())
     if _state["id_generator"] is None:
         _state["id_generator"] = _build_id_generator()
     return _state["id_generator"]
@@ -321,6 +336,8 @@ def _get_instance(config: Config, platform: str):
     that exports more than one platform's turns (e.g. the eval runner),
     where the first platform wins.
     """
+    if _destination.get() != LOGFIRE:
+        return _get_otlp_destination(config, platform)
     if _state["attempted"]:
         return _state["instance"]
     _state["attempted"] = True
@@ -353,6 +370,133 @@ def _get_instance(config: Config, platform: str):
         return None
     _state["instance"] = instance
     return instance
+
+
+def _get_otlp_destination(config: Config, platform: str) -> Any:
+    from thirdeye.otlp import OtlpDestination
+
+    settings = config.otel_endpoint(_destination.get())
+    key = (settings, platform)
+    if key not in _otlp_destinations:
+        _silence_background_noise()
+        _otlp_destinations[key] = OtlpDestination(settings, platform, _id_generator())
+    destination = _otlp_destinations[key]
+    destination.discard()
+    destination.extra_keys = frozenset(_captured_span_attributes())
+    return destination
+
+
+def _get_tracer(instance: Any) -> Any:
+    if _destination.get() != LOGFIRE:
+        return instance.get_tracer()
+    return instance.config.get_tracer_provider().get_tracer("thirdeye")
+
+
+def _flush(instance: Any, what: str) -> None:
+    """Deliver everything built so far, or raise."""
+    if _destination.get() != LOGFIRE:
+        instance.flush()
+    elif instance.force_flush(timeout_millis=_FLUSH_TIMEOUT_MS) is False:
+        raise RuntimeError(f"{what} was not flushed")
+
+
+def _accounting_receipt(kwargs: dict[str, Any]) -> str:
+    owner = kwargs.get("turn_id") or "session"
+    return f"accounting:{owner}:{kwargs['accounting']['accounting_id']}"
+
+
+def _per_destination(receipt: Any = None) -> Any:
+    """Run an export once for each configured destination.
+
+    Endpoints run in parallel, so a slow one delays none of the others, and one
+    failing never stops the rest; their errors are raised together at the end.
+    ``receipt`` names the export for callers that retry on an error, so a retry
+    skips the destinations that already have it.
+    """
+
+    def decorate(export: Any) -> Any:
+        @wraps(export)
+        def run(**kwargs: Any) -> None:
+            session_dir_ = kwargs["session_dir_"]
+            destinations = kwargs["config"].export_destinations(kwargs["platform"])
+            if destinations in ((), (LOGFIRE,)):
+                export(**kwargs)
+                return
+
+            name = receipt(kwargs) if receipt and len(destinations) > 1 else None
+            waiting = [
+                destination
+                for destination in destinations
+                if not (name and _receipt_path(session_dir_, name, destination).exists())
+            ]
+            errors: dict[str, Exception] = {}
+            if waiting:
+                with ThreadPoolExecutor(max_workers=len(waiting)) as pool:
+                    results: dict[str, Future[None]] = {
+                        destination: pool.submit(
+                            # A thread starts without this one's context variables.
+                            copy_context().run,
+                            _export_to,
+                            destination,
+                            export,
+                            session_dir_,
+                            kwargs,
+                        )
+                        for destination in waiting
+                    }
+                for destination, result in results.items():
+                    error = result.exception()
+                    if isinstance(error, Exception):
+                        errors[destination] = error
+            if not errors:
+                return
+            if name:
+                for destination in waiting:
+                    if destination not in errors:
+                        _atomic_create(_receipt_path(session_dir_, name, destination), "sent")
+            summary = "; ".join(
+                f"{destination}: {' '.join(str(error).split())}"
+                for destination, error in errors.items()
+            )
+            raise RuntimeError(summary) from next(iter(errors.values()))
+
+        return run
+
+    return decorate
+
+
+def _export_to(destination: str, export: Any, session_dir_: Path, kwargs: dict[str, Any]) -> None:
+    _destination.set(destination)
+    if destination == LOGFIRE:
+        export(**kwargs)
+        return
+    root_sent = _otlp_root_path(session_dir_)
+    had_root = root_sent.exists()
+    try:
+        export(**kwargs)
+    except Exception:
+        # The session's root span was in the batch that failed. Forget it so
+        # the next export sends it again.
+        if not had_root:
+            fsops.unlink(root_sent, missing_ok=True)
+        raise
+
+
+def _destination_suffix(destination: str) -> str:
+    """A filename suffix for a destination. Hashed, since names are free text."""
+    if destination == LOGFIRE:
+        return ""
+    name = destination.removeprefix(OTEL_PREFIX)
+    return f".otel-{hashlib.sha256(name.encode()).hexdigest()[:12]}"
+
+
+def _otlp_root_path(session_dir_: Path) -> Path:
+    """Present once the session's root span was sent to the current endpoint."""
+    return session_dir_ / f"otel-root{_destination_suffix(_destination.get())}.json"
+
+
+def _receipt_path(session_dir_: Path, name: str, destination: str) -> Path:
+    return _turn_claim_path(session_dir_, f"{destination}:{name}")
 
 
 def _ts_to_ns(ts: str) -> int:
@@ -640,19 +784,29 @@ def _spawn_terminal(
 _TURN_CLAIM_STALE_S = 30.0
 
 
-def _turn_claim_path(session_dir_: Path, turn_id: str) -> Path:
+def _turn_claim_path(session_dir_: Path, turn_id: str, destination: str | None = None) -> Path:
     # Hashed, not the raw turn_id, as a filename: nothing guarantees any
     # platform's turn id is filesystem- or path-traversal-safe.
     digest = hashlib.sha256(turn_id.encode()).hexdigest()
-    return session_dir_ / "otel-turns-sent" / f"{digest}.json"
+    # Logfire's name has no suffix because it predates other destinations.
+    suffix = _destination_suffix(destination or _destination.get())
+    return session_dir_ / "otel-turns-sent" / f"{digest}{suffix}.json"
 
 
 def turn_export_sent(session_dir_: Path, turn_id: str) -> bool:
-    """Whether a turn's span tree was fully exported to Logfire."""
-    try:
-        return _turn_claim_path(session_dir_, turn_id).read_text(encoding="utf-8") == "sent"
-    except OSError:
-        return False
+    """Whether a turn's span tree was fully exported to at least one destination.
+
+    Sent spans cannot be changed, so one delivery is enough to make the turn
+    final for callers deciding whether to add to it.
+    """
+    claim = _turn_claim_path(session_dir_, turn_id, LOGFIRE)
+    for path in (claim, *claim.parent.glob(f"{claim.stem}.otel-*.json")):
+        try:
+            if path.read_text(encoding="utf-8") == "sent":
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _claim_turn_export(session_dir_: Path, turn_id: str) -> bool:
@@ -700,7 +854,7 @@ def export_turn(
     ``captured_env`` lets a caller whose own ``os.environ`` is unreliable
     supply the raw opted-in env dict; when omitted it is read here.
     """
-    if not config.logfire.enabled or not config.logfire.token:
+    if not config.exports(platform):
         return
     try:
         job_path = _write_job(
@@ -752,7 +906,7 @@ def export_spans(
     return value says whether the job was durably written and dispatched, so a
     live cursor is never advanced past a failed local write.
     """
-    if not config.logfire.enabled or not config.logfire.token:
+    if not config.exports(platform):
         return False
     try:
         serialized_spans = []
@@ -798,7 +952,7 @@ def export_session_accounting(
     captured_env: dict[str, str] | None = None,
 ) -> bool:
     """Queue accounting that has no owning user turn."""
-    if not config.logfire.enabled or not config.logfire.token:
+    if not config.exports(platform):
         return False
     try:
         accounting_id = str(accounting["accounting_id"])
@@ -854,7 +1008,7 @@ def export_turn_accounting(
     captured_env: dict[str, str] | None = None,
 ) -> bool:
     """Queue unmatched accounting owned by an already-exported user turn."""
-    if not config.logfire.enabled or not config.logfire.token:
+    if not config.exports(platform):
         return False
     try:
         accounting_id = str(accounting["accounting_id"])
@@ -925,7 +1079,7 @@ def export_subagent_turn(
     process. Never raises, never blocks on network I/O -- same contract as
     `export_turn`.
     """
-    if not config.logfire.enabled or not config.logfire.token:
+    if not config.exports(platform):
         return
     try:
         try:
@@ -968,6 +1122,7 @@ def export_subagent_turn(
         )
 
 
+@_per_destination()
 def _export_turn_inner(
     *,
     config: Config,
@@ -985,68 +1140,26 @@ def _export_turn_inner(
     claim_path = _turn_claim_path(session_dir_, turn["turn_id"])
 
     try:
-        tracer = instance.config.get_tracer_provider().get_tracer("thirdeye")
-        root_path = otel_state_path(session_dir_)
-        parent, root_lock = _root_or_ownership(root_path)
-        try:
-            if parent is None and root_lock is None:
-                raise RuntimeError("could not resolve or create session root")
-            if parent is None:
-                # First export for this session: the root is purely an
-                # anchor, so it carries none of the turn's own input/output
-                # content. Its ids are derived from the session id and
-                # persisted *before* the span is emitted — the reverse of the
-                # old mint-then-record order — so any other process can name
-                # this trace and this parent without having read the file back
-                # first, which is what makes mid-turn emission possible.
-                root_ns = _ts_to_ns(turn["start_ts"])
-                # The same vocabulary every other span carries, minus the
-                # turn-level keys there is no turn to fill in. Shared rather
-                # than spelled out again: the root has no parent to inherit
-                # from, so an attribute that identifies a session has to be
-                # here too, and a hand-written copy silently falls behind
-                # (`thirdeye.repo` did exactly that).
-                root_attrs = _flatten_attrs(
-                    {
-                        **(_captured_attributes.get() or {}),
-                        **_identity_attributes(session_id=session_id, platform=platform, cwd=cwd),
-                    }
-                )
-                derived = (
-                    trace_id_for_session(platform, session_id),
-                    root_span_id_for_session(platform, session_id),
-                )
-                parent, created_root = _create_root_atomic(root_path, *derived)
-                # Another writer can win after stale-lock recovery with either
-                # legacy ids or these same deterministic ids. In both cases
-                # its root span exists already; emit only if our atomic create
-                # actually persisted the root file.
-                if created_root:
-                    root_span = _start_span_with_id(
-                        tracer,
-                        "session",
-                        derived[1],
-                        trace_id=derived[0],
-                        start_time=root_ns,
-                        attributes=root_attrs,
-                    )
-                    root_span.end(end_time=root_ns)
-        finally:
-            if root_lock is not None:
-                fsops.unlink(root_lock, missing_ok=True)
-
+        tracer, parent = _resolve_session_parent(
+            instance=instance,
+            session_dir_=session_dir_,
+            session_id=session_id,
+            platform=platform,
+            cwd=cwd,
+            fallback_ts=turn["start_ts"],
+        )
         parent_ctx = _parent_context(*parent)
         _export_turn_subtree(
             tracer, parent_ctx, turn, session_id=session_id, platform=platform, cwd=cwd
         )
-        if instance.force_flush(timeout_millis=_FLUSH_TIMEOUT_MS) is False:
-            raise RuntimeError("turn export was not flushed")
+        _flush(instance, "turn export")
     except Exception:
         fsops.unlink(claim_path, missing_ok=True)
         raise
     claim_path.write_text("sent", encoding="utf-8", newline="\n")
 
 
+@_per_destination()
 def _export_subagent_turn_inner(
     *,
     config: Config,
@@ -1078,7 +1191,7 @@ def _export_subagent_turn_inner(
     claim_path = _turn_claim_path(session_dir_, claim_id)
 
     try:
-        tracer = instance.config.get_tracer_provider().get_tracer("thirdeye")
+        tracer = _get_tracer(instance)
         parent_ctx = _parent_context(int(trace_id), int(parent_span_id))
         _export_turn_subtree(
             tracer,
@@ -1089,8 +1202,7 @@ def _export_subagent_turn_inner(
             cwd=cwd,
             span_name="invoke_agent",
         )
-        if instance.force_flush(timeout_millis=_FLUSH_TIMEOUT_MS) is False:
-            raise RuntimeError("subagent turn export was not flushed")
+        _flush(instance, "subagent turn export")
     except Exception:
         fsops.unlink(claim_path, missing_ok=True)
         raise
@@ -1100,7 +1212,7 @@ def _export_subagent_turn_inner(
 def _require_export_instance(config: Config, platform: str):
     instance = _get_instance(config, platform)
     if instance is None:
-        raise RuntimeError("logfire instance unavailable for accounting export")
+        raise RuntimeError("no export destination available for accounting export")
     return instance
 
 
@@ -1114,8 +1226,12 @@ def _resolve_session_parent(
     fallback_ts: str,
 ) -> tuple[Any, tuple[int, int]]:
     """Return (tracer, (trace_id, root_span_id)), creating the session root if needed."""
-    tracer = instance.config.get_tracer_provider().get_tracer("thirdeye")
-    root_path = otel_state_path(session_dir_)
+    tracer = _get_tracer(instance)
+    root_path = (
+        otel_state_path(session_dir_)
+        if _destination.get() == LOGFIRE
+        else _otlp_root_path(session_dir_)
+    )
     parent, root_lock = _root_or_ownership(root_path)
     try:
         if parent is None and root_lock is None:
@@ -1126,13 +1242,16 @@ def _resolve_session_parent(
                 trace_id_for_session(platform, session_id),
                 root_span_id_for_session(platform, session_id),
             )
-            parent, created_root = _create_root_atomic(root_path, *derived)
+            # Every destination shows the same trace. A session first exported
+            # before ids were derived keeps the ids Logfire already has.
+            ids = _read_root(otel_state_path(session_dir_)) or derived
+            parent, created_root = _create_root_atomic(root_path, *ids)
             if created_root:
                 root_span = _start_span_with_id(
                     tracer,
                     "session",
-                    derived[1],
-                    trace_id=derived[0],
+                    parent[1],
+                    trace_id=parent[0],
                     start_time=root_ns,
                     attributes=_flatten_attrs(
                         {
@@ -1152,6 +1271,7 @@ def _resolve_session_parent(
     return tracer, parent
 
 
+@_per_destination(_accounting_receipt)
 def _export_session_accounting_inner(
     *,
     config: Config,
@@ -1182,10 +1302,10 @@ def _export_session_accounting_inner(
         cwd=cwd,
         fallback_ts=fallback_ts,
     )
-    if instance.force_flush(timeout_millis=_FLUSH_TIMEOUT_MS) is False:
-        raise RuntimeError("session accounting export was not flushed")
+    _flush(instance, "session accounting export")
 
 
+@_per_destination(_accounting_receipt)
 def _export_turn_accounting_inner(
     *,
     config: Config,
@@ -1223,8 +1343,7 @@ def _export_turn_accounting_inner(
         fallback_ts=fallback_ts,
         turn_id=turn_id,
     )
-    if instance.force_flush(timeout_millis=_FLUSH_TIMEOUT_MS) is False:
-        raise RuntimeError("turn accounting export was not flushed")
+    _flush(instance, "turn accounting export")
 
 
 @lru_cache(maxsize=128)
@@ -1704,6 +1823,7 @@ def _end_span(span: Any, end_time: int, error: Any = None) -> None:
     span.end(end_time=end_time)
 
 
+@_per_destination()
 def _export_spans_batch(
     *,
     config: Config,
@@ -1726,7 +1846,7 @@ def _export_spans_batch(
     if instance is None:
         return
 
-    tracer = instance.config.get_tracer_provider().get_tracer("thirdeye")
+    tracer = _get_tracer(instance)
     trace_id_int = int(trace_id)
     for span_data in spans:
         name = span_data["name"]
@@ -1775,8 +1895,7 @@ def _export_spans_batch(
         )
         _end_span(span, _ts_to_ns(span_data["end_ts"]), span_data.get("error"))
 
-    if instance.force_flush(timeout_millis=_FLUSH_TIMEOUT_MS) is False:
-        raise RuntimeError("span batch was not flushed")
+    _flush(instance, "span batch")
 
 
 def _export_tool_span(

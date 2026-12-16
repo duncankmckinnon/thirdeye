@@ -754,7 +754,7 @@ def ingest_vscode_otel_file(
                     "updated_at": now,
                 }
 
-    can_export = bool(export and config.logfire.enabled and config.logfire.token)
+    can_export = bool(export and config.exports(PLATFORM_NAME))
     turns_exported = 0
     ready_keys: list[str] = []
     for tkey, entry in list(pending_traces.items()):

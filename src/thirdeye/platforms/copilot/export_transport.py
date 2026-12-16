@@ -21,6 +21,7 @@ from thirdeye._compat import fsops, proc
 from thirdeye.config import Config
 from thirdeye.usage.errlog import log_capture_error
 
+from .constants import PLATFORM_NAME
 from .jsonio import atomic_write_json
 
 _CLAIM_STALE_S = 30.0
@@ -175,7 +176,7 @@ def queue_turn(
     turn: dict[str, Any],
 ) -> bool:
     """Queue a Copilot turn while preserving the generic worker job shape."""
-    if not config.logfire.enabled or not config.logfire.token:
+    if not config.exports(PLATFORM_NAME):
         return False
     try:
         path = otel_export._write_job(
@@ -218,7 +219,7 @@ def _placement_is_current(config: Config, payload: dict[str, Any]) -> bool:
 
 
 def _queue(config: Config, payload: dict[str, Any]) -> bool:
-    if not config.logfire.enabled or not config.logfire.token:
+    if not config.exports(PLATFORM_NAME):
         return False
     try:
         if payload.get("kind") not in _KINDS:

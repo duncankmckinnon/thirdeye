@@ -221,7 +221,7 @@ def _emit_task_parent_span(
     through_seq: int,
 ) -> None:
     """Emit the deterministic Task parent even when Cursor sends no post hook."""
-    if not config.logfire.enabled or not config.logfire.token or not tool_call_id:
+    if not config.exports(_PLATFORM) or not tool_call_id:
         return
     with _locked(session_dir_):
         all_events = list(SessionReader(session_dir_).iter_events(seq_range=(0, through_seq + 1)))
@@ -369,7 +369,7 @@ def _emit_live_tools(
     generation_id: str,
     through_seq: int,
 ) -> None:
-    if not config.logfire.enabled or not config.logfire.token:
+    if not config.exports(_PLATFORM):
         return
     with _locked(session_dir_):
         state = _read_state(session_dir_)
@@ -467,7 +467,7 @@ def _emit_live_interactions(
     generation_id: str,
     through_seq: int,
 ) -> None:
-    if not config.logfire.enabled or not config.logfire.token:
+    if not config.exports(_PLATFORM):
         return
     with _locked(session_dir_):
         state = _read_state(session_dir_)

@@ -30,7 +30,7 @@ def opencode_group() -> None:
 @click.option(
     "--export",
     is_flag=True,
-    help="Also send newly captured turns to Logfire. Off by default.",
+    help="Also export newly captured turns. Off by default.",
 )
 def sync(
     session_id: str | None, since: str | None, database_path: Path | None, export: bool

@@ -99,7 +99,7 @@ def _emit_live_spans(
     *,
     transcript_path: str | None = None,
 ) -> bool:
-    if not config.logfire.enabled or not config.logfire.token:
+    if not config.exports(PLATFORM_NAME):
         return False
 
     with _locked_open_turn(session_dir_, LockMode.EXCLUSIVE):

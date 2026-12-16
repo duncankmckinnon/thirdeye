@@ -161,7 +161,7 @@ def _emit_live_spans(
     cwd: str,
     tool_use_id: str,
 ) -> None:
-    if not config.logfire.enabled or not config.logfire.token:
+    if not config.exports(_PLATFORM):
         return
 
     with _locked_open_turn(session_dir_, LockMode.EXCLUSIVE):

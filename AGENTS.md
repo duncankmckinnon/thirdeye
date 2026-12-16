@@ -44,7 +44,7 @@ uv run ruff check .
 - `tests/platforms/`, `tests/shared/`, `tests/web/`, and `tests/parity/` mirror
   those boundaries. Add coverage beside the behavior you change.
 
-## Platform capture and Logfire
+## Platform capture and export
 
 The local event store is authoritative. Platform adapters capture raw events,
 reconstruct completed turns, and then hand the generic turn envelope to the
@@ -52,11 +52,15 @@ export layer. Keep platform parsing, correlation, and recovery conservative:
 supplement missing data rather than overriding data directly supplied by a
 harness.
 
-Logfire export is optional and must never block an agent hook. `otel_export`
-writes a job and starts a detached `otel_worker`; the worker performs the
-network request and flush. Export failures must be fail-open, avoid stdout in
+Export is optional and must never block an agent hook. It goes to Logfire, to
+any OTLP/HTTP endpoint (`otlp.py`), or to both. Adapters ask
+`config.exports(platform)` and never check one destination's settings.
+`otel_export` writes a job and starts a detached `otel_worker`; the worker
+performs the network request and flush for each destination, which keeps its own
+record of the turns it received. Export failures must be fail-open, avoid stdout in
 hook processes, and be recorded through the capture error path instead of
-affecting the agent run. Preserve the OpenTelemetry GenAI message, usage, and
+affecting the agent run. In `otlp.py`, a text attribute reaches metadata-only
+users only if it is in `_METADATA_KEYS`. Preserve the OpenTelemetry GenAI message, usage, and
 tool-span conventions when changing turn or span data.
 
 ## Bundled skills

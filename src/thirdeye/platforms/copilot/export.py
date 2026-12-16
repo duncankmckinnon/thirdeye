@@ -163,7 +163,7 @@ def _turn_span_id(stored_session_id: str, turn_id: str) -> str:
 
 
 def _configured(config: Config) -> bool:
-    return config.logfire.enabled and bool(config.logfire.token)
+    return config.exports(PLATFORM_NAME)
 
 
 def _turn_error_state(config: Config, stored_session_id: str, turn_id: str, message: str) -> None:
@@ -370,7 +370,7 @@ def queue_exports(
         delivered = export_transport.delivery_sent(directory, accounting_id) or (
             turn_sent and existing_entry.get("destination") == "chat-span"
         )
-        # A chat span already flushed to Logfire is immutable. Usage matched
+        # A chat span already exported is immutable. Usage matched
         # only after that flush is omitted because Copilot does not emit
         # synthetic accounting spans. An existing chat placement remains
         # valid because the turn delivery is what confirmed it.

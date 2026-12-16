@@ -72,7 +72,7 @@ def _export(
 ) -> None:
     from thirdeye.otel_export import export_subagent_turn, export_turn
 
-    if not turns or not config.logfire.enabled or not config.logfire.token:
+    if not turns or not config.exports(PLATFORM_NAME):
         return
     dispatch = _dispatching_tool(database, session) if session.parent_id else None
     for turn in turns:

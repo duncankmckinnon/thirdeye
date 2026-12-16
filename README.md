@@ -133,6 +133,17 @@ Connect [Pydantic Logfire](https://logfire.pydantic.dev) during `thirdeye setup`
 - **Accurate token & cost accounting:** Normalizes cache-inclusive token math and attributes model pricing (including provider billing data and Antigravity reasoning effort).
 - **Non-blocking by default:** Local hooks hand export off to a detached background worker; inside ephemeral Cloud VMs, set `THIRDEYE_OTEL_SYNC=1` to flush spans before teardown.
 
+### Any OpenTelemetry backend
+
+Send the same traces to an OpenTelemetry Collector or any backend that accepts OTLP over HTTP, with or without Logfire:
+
+```bash
+thirdeye otel enable --endpoint http://localhost:4318
+thirdeye otel test
+```
+
+Choose which agents to export, add headers and resource attributes, or send only metadata (models, tokens, cost, timing) without prompts or tool data. Add more endpoints with `--name`, each with its own settings. See the [OpenTelemetry guide](docs/otel.md).
+
 ---
 
 ## Explore, Search, UI & Evals

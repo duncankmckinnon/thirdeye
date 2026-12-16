@@ -26,7 +26,7 @@ RUNTIME_STATUS_FILENAME = "copilot.runtime.json"
 
 def exports_configured(config: Config) -> bool:
     """Whether runtime activity may queue detached live export work."""
-    return bool(config.logfire.enabled and config.logfire.token)
+    return config.exports(PLATFORM_NAME)
 
 
 def runtime_status_path(directory: Path) -> Path:
@@ -174,7 +174,7 @@ def reconcile_session(
 ) -> dict[str, int]:
     """Derive one retained session, optionally queueing detached live export.
 
-    ``export`` is forwarded even when Logfire is not configured: export
+    ``export`` is forwarded even when no export destination is configured: export
     assembly records the activation boundary before it decides whether any
     jobs can be dispatched.
     """

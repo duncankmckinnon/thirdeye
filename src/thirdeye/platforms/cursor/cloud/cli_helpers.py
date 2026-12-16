@@ -66,7 +66,7 @@ def _validate_interval(_ctx: click.Context, _param: click.Parameter, value: floa
     "--no-export",
     is_flag=True,
     default=False,
-    help="Persist events locally without exporting turns to Logfire.",
+    help="Persist events locally without exporting turns.",
 )
 @click.option(
     "--no-usage",
@@ -119,7 +119,7 @@ def sync_cmd(
     "--no-export",
     is_flag=True,
     default=False,
-    help="Persist events locally without exporting turns to Logfire.",
+    help="Persist events locally without exporting turns.",
 )
 @click.option(
     "--no-usage",
@@ -376,7 +376,7 @@ def status_cmd() -> None:
     "--no-export",
     is_flag=True,
     default=False,
-    help="Persist events locally without exporting turns to Logfire.",
+    help="Persist events locally without exporting turns.",
 )
 @click.option(
     "--no-usage",
@@ -547,7 +547,7 @@ def cloud_remove_cmd(project_dir: Path) -> None:
 
 @click.command(
     name="sync-usage",
-    help="Pull Cursor Team/Enterprise Admin API usage events into local sessions and Logfire.",
+    help="Pull Cursor Team/Enterprise Admin API usage events into local sessions and configured exports.",
 )
 @click.option(
     "--since",
@@ -568,7 +568,7 @@ def cloud_remove_cmd(project_dir: Path) -> None:
     "--no-export",
     is_flag=True,
     default=False,
-    help="Persist usage rows locally without exporting billing spans to Logfire.",
+    help="Persist usage rows locally without exporting billing spans.",
 )
 def sync_usage_cmd(
     since: str | None,

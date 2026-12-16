@@ -14,6 +14,7 @@ from thirdeye.commands.grok import grok_group
 from thirdeye.commands.ingest import ingest
 from thirdeye.commands.logfire_cmd import logfire_group
 from thirdeye.commands.opencode import opencode_group
+from thirdeye.commands.otel_cmd import otel_group
 from thirdeye.commands.pi import pi_group
 from thirdeye.commands.reads import event, events, list_sessions, search, show, stats, tail
 from thirdeye.commands.setup import setup
@@ -55,6 +56,7 @@ main.add_command(serve)
 main.add_command(views_group)
 main.add_command(agent_cmd)
 main.add_command(logfire_group)
+main.add_command(otel_group)
 main.add_command(capture_env_group)
 main.add_command(setup)
 
