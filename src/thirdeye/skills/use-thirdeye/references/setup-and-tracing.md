@@ -28,8 +28,8 @@ thirdeye add --pi           # Pi
 
 `thirdeye add` is idempotent — running it twice for the same platform leaves
 the existing hook entries in place rather than duplicating them. For an
-interactive walkthrough that installs hooks, Logfire export, and bundled skills
-together, run `thirdeye setup`.
+interactive walkthrough that installs hooks, bundled skills, and export to
+Logfire or OpenTelemetry endpoints together, run `thirdeye setup`.
 
 Hook entries are written into each platform's own config file: Claude Code
 uses `~/.claude/settings.json`, Codex uses `~/.codex/config.toml`,
@@ -218,7 +218,8 @@ thirdeye grok cloud status         # Background watcher service & Cloud sync sum
 ## Exporting to an OpenTelemetry backend
 
 `thirdeye otel` sends newly completed turns to any OTLP/HTTP (protobuf) endpoint,
-with or without Logfire. gRPC is not supported.
+with or without Logfire. gRPC is not supported. `thirdeye setup` walks a user
+through the same options interactively.
 
 ```bash
 thirdeye otel enable --endpoint http://localhost:4318

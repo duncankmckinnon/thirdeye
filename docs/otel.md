@@ -7,6 +7,11 @@ observability backend that takes OTLP directly. It works alongside
 gRPC endpoints (usually port 4317) are not supported; use the HTTP one (usually
 4318).
 
+`thirdeye setup` walks you through choosing Logfire, an OpenTelemetry endpoint,
+or both. For an endpoint it asks for the URL, authentication, agents, content and
+attributes, then sends a test span before saving. Without a terminal it reads
+answers from standard input, but these commands suit scripts better:
+
 ```bash
 thirdeye otel enable --endpoint http://localhost:4318   # turn it on
 thirdeye otel test                                      # check the endpoint accepts spans

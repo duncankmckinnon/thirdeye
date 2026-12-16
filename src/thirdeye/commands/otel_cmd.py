@@ -19,12 +19,12 @@ from thirdeye.config import (
 from thirdeye.otlp import OtlpExportError, display_url, send_test_span
 from thirdeye.paths import usage_log_path
 
-_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _LOG_TAIL_BYTES = 512 * 1024
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 
 
-def _check_name(_ctx: click.Context, _param: click.Parameter, value: str) -> str:
+def check_name(value: str) -> str:
     if not _NAME.fullmatch(value):
         raise click.BadParameter("use lowercase letters, digits, - and _ (up to 32)")
     return value
@@ -41,7 +41,7 @@ def _pick(endpoints: dict[str, OtelSettings], name: str | None) -> list[OtelSett
     return [endpoints[name]]
 
 
-def _check_endpoint(url: str) -> str:
+def check_endpoint(url: str) -> str:
     try:
         parts = urlsplit(url.strip())
         host = parts.hostname
@@ -61,7 +61,12 @@ def _check_endpoint(url: str) -> str:
     return url.strip()
 
 
-def _parse_pair(raw: str, option: str) -> tuple[str, str]:
+def is_unencrypted(url: str) -> bool:
+    parts = urlsplit(url)
+    return parts.scheme == "http" and parts.hostname not in LOCAL_HOSTS
+
+
+def parse_pair(raw: str, option: str) -> tuple[str, str]:
     name, separator, value = raw.partition("=")
     name, value = name.strip(), value.strip()
     if not separator or not name:
@@ -69,11 +74,11 @@ def _parse_pair(raw: str, option: str) -> tuple[str, str]:
     return name, value
 
 
-def _parse_header(raw: str) -> tuple[str, str]:
+def parse_header(raw: str) -> tuple[str, str]:
     """``NAME=VALUE``, or just ``NAME`` to type the value without showing it."""
     if "=" not in raw:
         raw = f"{raw}={click.prompt(f'Value for header {raw.strip()}', hide_input=True)}"
-    name, value = _parse_pair(raw, "--header")
+    name, value = parse_pair(raw, "--header")
     if any(c in "\r\n" for c in value) or not (name + value).isascii() or " " in name:
         raise click.BadParameter(f"{name!r} is not a valid HTTP header", param_hint="--header")
     return name, value
@@ -124,7 +129,7 @@ def otel_group() -> None:
     "--name",
     default=DEFAULT_OTEL_NAME,
     show_default=True,
-    callback=_check_name,
+    callback=lambda _ctx, _param, value: check_name(value),
     help="Which endpoint to add or change. Give each extra endpoint its own name.",
 )
 @click.option(
@@ -172,30 +177,32 @@ def enable(
     saved = config.persisted_otel_endpoints()
     settings = saved.get(name, OtelSettings(name=name))
     if endpoint:
-        endpoint = _check_endpoint(endpoint)
+        endpoint = check_endpoint(endpoint)
         if endpoint != settings.endpoint and settings.headers:
             # They hold the old endpoint's credentials.
             settings = replace(settings, headers=())
             click.echo("Dropped the saved headers, which belonged to the previous endpoint.")
         settings = replace(settings, endpoint=endpoint)
     if not settings.endpoint:
-        raise click.UsageError(f"--endpoint is required the first time you set up {name!r}")
+        raise click.UsageError(
+            f"--endpoint is required the first time you set up {name!r}. "
+            "For a guided setup, run: thirdeye setup"
+        )
     if headers:
-        settings = replace(settings, headers=tuple(dict(map(_parse_header, headers)).items()))
+        settings = replace(settings, headers=tuple(dict(map(parse_header, headers)).items()))
     if platforms:
         chosen = () if "all" in platforms else tuple(dict.fromkeys(platforms))
         settings = replace(settings, platforms=chosen)
     if content:
         settings = replace(settings, content=content)
     if attributes:
-        pairs = dict(_parse_pair(raw, "--attribute") for raw in attributes)
+        pairs = dict(parse_pair(raw, "--attribute") for raw in attributes)
         settings = replace(settings, resource_attributes=tuple(pairs.items()))
     saved[name] = replace(settings, enabled=True)
     config.write_otel_endpoints(saved.values())
 
     click.echo(f"otel export enabled ({name}): {display_url(settings.traces_url or '')}")
-    parts = urlsplit(settings.endpoint)
-    if parts.scheme == "http" and parts.hostname not in _LOCAL_HOSTS:
+    if is_unencrypted(settings.endpoint):
         click.echo("Warning: this endpoint is http://, so sessions and headers are unencrypted.")
     click.echo("Check it with: thirdeye otel test")
 

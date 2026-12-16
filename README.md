@@ -96,7 +96,7 @@ thirdeye setup
 
 1. **Agent tracing** — picks the tools on your machine and registers passive hooks cleanly.
 2. **Bundled skills** — symlinks thirdeye's agent skills into the matching harness skill directories.
-3. **Pydantic Logfire** — connects your Logfire write token for live OpenTelemetry trace export.
+3. **Live export** — sends traces to Pydantic Logfire, to any other OpenTelemetry endpoint, or to both.
 4. **Cloud Agents** — optionally enables the always-on background watcher for remote Cloud runs and Admin billing reconciliation.
 
 You can add or remove individual tools anytime with `thirdeye add --<platform>` and `thirdeye remove --<platform>`, or re-run `thirdeye setup` later.
@@ -135,7 +135,7 @@ Connect [Pydantic Logfire](https://logfire.pydantic.dev) during `thirdeye setup`
 
 ### Any OpenTelemetry backend
 
-Send the same traces to an OpenTelemetry Collector or any backend that accepts OTLP over HTTP, with or without Logfire:
+Send the same traces to an OpenTelemetry Collector or any backend that accepts OTLP over HTTP, with or without Logfire. `thirdeye setup` walks you through it, or use the commands:
 
 ```bash
 thirdeye otel enable --endpoint http://localhost:4318

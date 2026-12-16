@@ -13,6 +13,7 @@ import click
 
 from thirdeye._compat.locking import LockTimeout
 from thirdeye._compat.service import ServiceError, ServiceStatus
+from thirdeye.commands import prompts
 from thirdeye.config import Config, CursorSettings
 from thirdeye.platforms.cursor import install as cursor_install
 from thirdeye.platforms.cursor.cloud.admin_usage import (
@@ -243,7 +244,7 @@ def enable_cloud_watch(
         resolved_api_key = env_api_key
     if not resolved_api_key and interactive:
         resolved_api_key = _clean_opt(
-            click.prompt("Grok Build / Cursor Cloud API key", hide_input=True)
+            prompts.secret("Grok Build / Cursor Cloud API key:", prompts.required)
         )
         prompted_api_key = True
     if not resolved_api_key:
@@ -258,12 +259,7 @@ def enable_cloud_watch(
             resolved_admin_key = env_admin_key
         if not resolved_admin_key and interactive and (prompted_api_key or reconfigure):
             resolved_admin_key = _clean_opt(
-                click.prompt(
-                    "Admin API key (optional, Enter to skip)",
-                    default="",
-                    show_default=False,
-                    hide_input=True,
-                )
+                prompts.secret("Admin API key (optional, Enter to skip):", str)
             )
 
     raw_base = _clean_opt(api_base)
