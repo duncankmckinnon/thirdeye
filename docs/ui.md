@@ -31,7 +31,8 @@ stops the server.
 ## What you can do
 
 - **Browse sessions.** The list at `/` shows every recorded session
-  across every platform (claude, codex, cursor), with filters
+  across every platform (claude, codex, cursor, copilot, antigravity,
+  grok, opencode), with filters
   for platform, cwd, status (open / closed / stale), date range, and a
   **tag multi-select** dropdown
   populated from every tag in your history. Defaults to the last 7

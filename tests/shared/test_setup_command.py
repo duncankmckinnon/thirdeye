@@ -36,7 +36,7 @@ def _fake_resolver(
     )
 
 
-_ALL_PLATFORMS = ("claude", "codex", "cursor", "copilot", "antigravity", "grok")
+_ALL_PLATFORMS = ("claude", "codex", "cursor", "copilot", "antigravity", "grok", "opencode")
 
 
 def test_setup_appears_in_help() -> None:
@@ -115,6 +115,7 @@ def test_setup_installs_only_new_skills(monkeypatch: pytest.MonkeyPatch) -> None
         "copilot": _fake_platform("copilot"),
         "antigravity": _fake_platform("antigravity"),
         "grok": _fake_platform("grok"),
+        "opencode": _fake_platform("opencode"),
     }
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
@@ -144,6 +145,7 @@ def test_setup_offers_to_replace_a_foreign_codex_notifier(
         "copilot": _fake_platform("copilot"),
         "antigravity": _fake_platform("antigravity"),
         "grok": _fake_platform("grok"),
+        "opencode": _fake_platform("opencode"),
     }
 
     def resolve(name: str, **kwargs: object) -> object:
@@ -179,6 +181,7 @@ def test_setup_preserves_foreign_codex_notifier_when_declined(
         "copilot": _fake_platform("copilot"),
         "antigravity": _fake_platform("antigravity"),
         "grok": _fake_platform("grok"),
+        "opencode": _fake_platform("opencode"),
     }
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)

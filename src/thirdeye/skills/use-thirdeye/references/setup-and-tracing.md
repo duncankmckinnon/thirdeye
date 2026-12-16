@@ -22,6 +22,7 @@ thirdeye add --cursor       # Cursor
 thirdeye add --copilot      # GitHub Copilot
 thirdeye add --antigravity  # Google Antigravity (App, IDE, agy CLI)
 thirdeye add --grok         # Grok Build (grok CLI)
+thirdeye add --opencode     # OpenCode 1 and 2
 ```
 
 `thirdeye add` is idempotent — running it twice for the same platform leaves
@@ -69,7 +70,37 @@ thirdeye remove --cursor
 thirdeye remove --copilot
 thirdeye remove --antigravity
 thirdeye remove --grok
+thirdeye remove --opencode
 ```
+
+## OpenCode capture
+
+`thirdeye add --opencode` writes one plugin, `~/.config/opencode/plugins/thirdeye.js`
+(or under `$OPENCODE_CONFIG_DIR` / `$XDG_CONFIG_HOME/opencode`). It works in both
+OpenCode 1 and OpenCode 2. The plugin only reports that a session moved; thirdeye
+then reads the session from OpenCode's database, read-only
+(`~/.local/share/opencode/opencode.db`, or `$OPENCODE_DB`).
+
+Restart OpenCode after installing. OpenCode 1 downloads its plugin support the
+first time it finds any plugin, so that one start can take about 30 seconds.
+
+```bash
+thirdeye opencode sync               # import every existing session
+thirdeye opencode sync --since 7d    # only recently updated sessions
+thirdeye opencode sync ses_abc123    # one session
+thirdeye opencode sync --export      # also send newly imported turns to Logfire
+```
+
+`sync` is safe to repeat: it adds only what the store does not have. Without
+`--export` nothing from history is sent to Logfire, and turns imported that way
+are not exported later.
+
+- Each subagent is its own thirdeye session, with `parent_session_id` in its
+  metadata. In Logfire it appears under the tool call that launched it.
+- Within a turn, `assistant_step` is one model response and `assistant_message`
+  closes the turn with its status and final text.
+- Tokens OpenCode spends on naming a session are not attached to any message in
+  its database, so they are missing from thirdeye's usage totals.
 
 ## GitHub Copilot capture
 
