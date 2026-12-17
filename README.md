@@ -38,7 +38,7 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 | :--- | :--- | :--- | :--- |
 | **Claude Code** | CLI · IDE · App | `thirdeye add --claude` | Hooks + transcripts · subagents · cost |
 | **Codex** | CLI · IDE · App | `thirdeye add --codex` | Hooks + `notify` · rollouts · cost |
-| **Grok Build** | CLI · App | `thirdeye add --grok` | Passive hooks · exact `costUsdTicks` |
+| **Grok Build** | CLI · IDE · App | `thirdeye add --grok` | Passive hooks · exact `costUsdTicks` |
 | **Cursor** | CLI · IDE · App | `thirdeye add --cursor` | Hooks + history · shell/MCP · cost |
 | **Antigravity** | CLI · IDE · App | `thirdeye add --antigravity` | Plugin hooks · reasoning effort · cost |
 | **Copilot** | CLI · IDE | `thirdeye add --copilot` | Hooks + archive sync · opt-in export |
