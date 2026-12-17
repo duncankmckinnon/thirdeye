@@ -53,6 +53,7 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 ## How It Works
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 flowchart LR
     LOCAL["<b>Local Agents</b><br/>Claude · Codex · Grok<br/>Cursor · Antigravity<br/>Copilot · OpenCode · Pi"] --> STORE["<b>~/.thirdeye</b><br/>Append-Only<br/>Local Store"]
     CLOUD["<b>Cloud Agents</b><br/>In-VM Hooks<br/>or Auto Watcher"] --> STORE
