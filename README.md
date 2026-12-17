@@ -26,7 +26,7 @@ One durable, local-first flight recorder for every AI coding agent on your machi
 Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs — and once a process exits, context scatters across tool-specific logs and SQLite stores. **`thirdeye`** unifies all of it into a single source of truth:
 
 - **Local-first & append-only:** Every prompt, response, reasoning step, tool call, subagent, token count, and cost lands in an immutable local store (`~/.thirdeye`) you own and query even offline.
-- **Zero-drag capture:** Passive, fail-open hooks and a detached OpenTelemetry worker keep network I/O and export latency completely out of your agent's hot path.
+- **Zero-drag capture:** Passive hooks and a detached OpenTelemetry worker keep network I/O and export latency completely out of your agent's hot path.
 - **Local + Cloud parity:** Trace interactive terminal/desktop runs alongside autonomous remote Cloud Agents under one turn model and timeline.
 - **Built for humans _and_ agents:** Inspect sessions in the Web UI or Pydantic Logfire, debug regressions from the CLI, or let agents self-audit and run rubrics with bundled skills and `thirdeye eval`.
 
@@ -39,27 +39,32 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 | **Claude Code** | Local | `thirdeye add --claude` | Hooks + transcripts · subagents · cost |
 | **Codex** | Local | `thirdeye add --codex` | Hooks + `notify` · rollouts · cost |
 | **Grok Build** | Local / VM | `thirdeye add --grok` | Passive hooks · exact `costUsdTicks` |
-| **Cloud Agents** | Cloud VMs | `thirdeye grok cloud enable` | Auto watcher · in-VM hooks · billing |
 | **Cursor** | Desktop | `thirdeye add --cursor` | Hooks + history · shell/MCP · cost |
 | **Antigravity** | Local | `thirdeye add --antigravity` | Plugin hooks · reasoning effort · cost |
 | **Copilot** | Local | `thirdeye add --copilot` | Hooks + archive sync · opt-in export |
-| **OpenCode** | Local | `thirdeye add --opencode` | Plugin + session database · V1 and V2 · subagents · cost · history import |
-| **Pi** | Local | `thirdeye add --pi` | Extension + session files · forks and branches · cost · history import |
+| **OpenCode** | Local | `thirdeye add --opencode` | Plugin + database · subagents · cost |
+| **Pi** | Local | `thirdeye add --pi` | Extension + session files · forks · cost |
 
-> All local harnesses work across macOS, Linux, and Windows. For repo-embedded Cloud VM hooks run `thirdeye grok cloud init --with-environment`, and see the [Copilot Capture Guide](docs/copilot-capture.md) and [Windows Notes](docs/windows.md).
+**Cloud Agents** run on remote VMs, so they are captured differently: by a background watcher on your machine, or by hooks inside the VM. See [Always-On Cloud Agents](#always-on-cloud-agents).
 
 ---
 
 ## How It Works
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 flowchart LR
-    LOCAL["Local Agents<br/>(Claude · Codex · Grok · Cursor · Antigravity · Copilot · OpenCode · Pi)"] --> STORE["~/.thirdeye<br/>Append-Only Local Store"]
-    CLOUD["Cloud Agents<br/>(In-VM Hooks or Auto Watcher)"] --> STORE
-    STORE --> CLI["CLI & Web UI<br/>(list · search · usage · ui)"]
-    STORE --> EVAL["Skills & Evals<br/>(thirdeye eval · review)"]
-    STORE -. "Detached Worker<br/>(THIRDEYE_OTEL_SYNC=1 in VMs)" .-> LF["Pydantic Logfire<br/>(Traces · Tool Trees · Cost)"]
+    LOCAL["<b>Local Agents</b><br/>Claude · Codex · Grok<br/>Cursor · Antigravity<br/>Copilot · OpenCode · Pi"] --> STORE["<b>~/.thirdeye</b><br/>Append-Only<br/>Local Store"]
+    CLOUD["<b>Cloud Agents</b><br/>In-VM Hooks<br/>or Auto Watcher"] --> STORE
+    STORE -. "completed<br/>turns" .-> WORKER{{"<b>Export Worker</b><br/>Routes by Agent"}}
+    WORKER -. "all agents" .-> LF["<b>Pydantic Logfire</b><br/>Traces · Tool Trees · Cost"]
+    WORKER -. "all or chosen agents" .-> OTEL["<b>OpenTelemetry Endpoint</b><br/>e.g. Full Content"]
+    WORKER -. "all or chosen agents" .-> OTEL2["<b>Another Endpoint</b><br/>e.g. Metadata Only"]
+    STORE --> CLI["<b>CLI & Web UI</b><br/>list · search · usage · ui"]
+    STORE --> EVAL["<b>Skills & Evals</b><br/>thirdeye eval · review"]
 ```
+
+Export is optional. Turn on Logfire, any number of [OpenTelemetry endpoints](docs/otel.md), or both. Each endpoint has its own agents and content level.
 
 ---
 
@@ -109,10 +114,10 @@ Monitor autonomous Cloud Agent VMs continuously without keeping a terminal tab o
 
 - **Automatic background watcher (host-side)** — Enable once via `thirdeye setup` or `thirdeye grok cloud enable`:
   - **macOS:** Installs a `launchd` LaunchAgent (`KeepAlive` + `RunAtLoad`).
-  - **Linux:** Installs a `systemd --user` unit (with automatic detached-process fallback in containers).
+  - **Linux:** Installs a `systemd --user` unit.
   - **Windows:** Registers an `ONLOGON` Task Scheduler entry.
-  - Polls and streams active Cloud runs over REST/SSE, reconciles Team/Enterprise Admin billing usage, reloads credentials from `~/.thirdeye/config.yaml` (`0600`), and retries transient boot/wake network blips.
-- **In-VM project hooks (repo-level)** — Scaffold fail-open `.grok/hooks/` and `.cursor/` shims plus automatic `uv` + `thrdi` container installation:
+  - Polls and streams active Cloud runs over REST/SSE, reconciles Team/Enterprise Admin billing usage, and reloads credentials from `~/.thirdeye/config.yaml` (`0600`).
+- **In-VM project hooks (repo-level)** — Scaffold `.grok/hooks/` and `.cursor/` shims plus automatic `uv` + `thrdi` container installation:
 
 ```bash
 thirdeye grok cloud enable                  # save Cloud API keys and start OS background watcher

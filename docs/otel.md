@@ -31,14 +31,18 @@ out keeps its saved value.
 | Option | Effect |
 | :--- | :--- |
 | `--name NAME` | Which endpoint to add or change. Default `default`. |
-| `--endpoint URL` | Where to send. `/v1/traces` is added unless the URL already ends with it. |
-| `--header NAME=VALUE` | Request header, usually an API key. Give only `NAME` to type the value without showing it. Repeatable; replaces the saved set. |
-| `--platform NAME` | Only send this agent's sessions. Repeatable. `all` goes back to every agent. |
+| `--endpoint URL` | Where to send. `/v1/traces` is added if missing. |
+| `--header NAME=VALUE` | Request header, usually an API key. Repeatable. |
+| `--platform NAME` | Only send this agent's sessions. Repeatable. `all` resets it. |
 | `--content full\|metadata` | What to send. See below. Default `full`. |
-| `--attribute NAME=VALUE` | Resource attribute on every span. Repeatable; replaces the saved set. `service.name` defaults to the agent, such as `claude`. |
+| `--attribute NAME=VALUE` | Resource attribute on every span. Repeatable. |
 
 These options belong to one endpoint. They don't affect Logfire or other
 endpoints.
+
+- Passing `--header` or `--attribute` replaces the whole saved set.
+- Give `--header` only a `NAME` to type the value without showing it.
+- `service.name` defaults to the agent, such as `claude`.
 
 Headers are saved in `~/.thirdeye/config.yaml`, readable only by you on macOS
 and Linux. Changing the endpoint drops the saved headers, so one backend's key is
@@ -55,9 +59,7 @@ thirdeye otel enable --name team --endpoint https://collector.example \
   --header x-api-key --content metadata --platform claude
 ```
 
-`test` and `disable` cover every endpoint unless you pass `--name`. Endpoints are
-sent to in parallel, and each keeps its own record of the turns it received, so
-one that is slow or down does not hold up or repeat the others.
+`test` and `disable` cover every endpoint unless you pass `--name`.
 
 ## Full content or metadata only
 
@@ -103,5 +105,4 @@ much a backend makes of those attributes varies.
 3. `thirdeye list` shows whether the session was captured at all.
 
 Short outages are retried for a few seconds. After that the turn is dropped from
-the export, never from the local store. A failure at one destination does not
-affect the other.
+the export, never from the local store.
