@@ -39,14 +39,15 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 | **Claude Code** | Local | `thirdeye add --claude` | Hooks + transcripts · subagents · cost |
 | **Codex** | Local | `thirdeye add --codex` | Hooks + `notify` · rollouts · cost |
 | **Grok Build** | Local / VM | `thirdeye add --grok` | Passive hooks · exact `costUsdTicks` |
-| **Cloud Agents** | Cloud VMs | `thirdeye grok cloud enable` | Auto watcher · in-VM hooks · billing |
 | **Cursor** | Desktop | `thirdeye add --cursor` | Hooks + history · shell/MCP · cost |
 | **Antigravity** | Local | `thirdeye add --antigravity` | Plugin hooks · reasoning effort · cost |
 | **Copilot** | Local | `thirdeye add --copilot` | Hooks + archive sync · opt-in export |
 | **OpenCode** | Local | `thirdeye add --opencode` | Plugin + database · subagents · cost |
 | **Pi** | Local | `thirdeye add --pi` | Extension + session files · forks · cost |
 
-> All local harnesses work across macOS, Linux, and Windows. OpenCode 1 and 2 are both supported, and `thirdeye opencode sync` and `thirdeye pi sync` import existing sessions. For repo-embedded Cloud VM hooks run `thirdeye grok cloud init --with-environment`, and see the [Copilot Capture Guide](docs/copilot-capture.md) and [Windows Notes](docs/windows.md).
+> All local harnesses work across macOS, Linux, and Windows. OpenCode 1 and 2 are both supported, and `thirdeye opencode sync` and `thirdeye pi sync` import existing sessions. See the [Copilot Capture Guide](docs/copilot-capture.md) and [Windows Notes](docs/windows.md).
+
+**Cloud Agents** run on remote VMs, so they are captured differently: by a background watcher on your machine, or by hooks inside the VM. See [Always-On Cloud Agents](#always-on-cloud-agents).
 
 ---
 
