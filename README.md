@@ -26,7 +26,7 @@ One durable, local-first flight recorder for every AI coding agent on your machi
 Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs — and once a process exits, context scatters across tool-specific logs and SQLite stores. **`thirdeye`** unifies all of it into a single source of truth:
 
 - **Local-first & append-only:** Every prompt, response, reasoning step, tool call, subagent, token count, and cost lands in an immutable local store (`~/.thirdeye`) you own and query even offline.
-- **Zero-drag capture:** Passive, fail-open hooks and a detached OpenTelemetry worker keep network I/O and export latency completely out of your agent's hot path.
+- **Zero-drag capture:** Passive hooks and a detached OpenTelemetry worker keep network I/O and export latency completely out of your agent's hot path.
 - **Local + Cloud parity:** Trace interactive terminal/desktop runs alongside autonomous remote Cloud Agents under one turn model and timeline.
 - **Built for humans _and_ agents:** Inspect sessions in the Web UI or Pydantic Logfire, debug regressions from the CLI, or let agents self-audit and run rubrics with bundled skills and `thirdeye eval`.
 
@@ -114,10 +114,10 @@ Monitor autonomous Cloud Agent VMs continuously without keeping a terminal tab o
 
 - **Automatic background watcher (host-side)** — Enable once via `thirdeye setup` or `thirdeye grok cloud enable`:
   - **macOS:** Installs a `launchd` LaunchAgent (`KeepAlive` + `RunAtLoad`).
-  - **Linux:** Installs a `systemd --user` unit (with automatic detached-process fallback in containers).
+  - **Linux:** Installs a `systemd --user` unit.
   - **Windows:** Registers an `ONLOGON` Task Scheduler entry.
-  - Polls and streams active Cloud runs over REST/SSE, reconciles Team/Enterprise Admin billing usage, reloads credentials from `~/.thirdeye/config.yaml` (`0600`), and retries transient boot/wake network blips.
-- **In-VM project hooks (repo-level)** — Scaffold fail-open `.grok/hooks/` and `.cursor/` shims plus automatic `uv` + `thrdi` container installation:
+  - Polls and streams active Cloud runs over REST/SSE, reconciles Team/Enterprise Admin billing usage, and reloads credentials from `~/.thirdeye/config.yaml` (`0600`).
+- **In-VM project hooks (repo-level)** — Scaffold `.grok/hooks/` and `.cursor/` shims plus automatic `uv` + `thrdi` container installation:
 
 ```bash
 thirdeye grok cloud enable                  # save Cloud API keys and start OS background watcher
