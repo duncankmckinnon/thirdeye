@@ -64,7 +64,7 @@ flowchart LR
     STORE --> EVAL["<b>Skills & Evals</b><br/>thirdeye eval · review"]
 ```
 
-Export is optional. Turn on Logfire, any number of [OpenTelemetry endpoints](docs/otel.md), or both. Each endpoint has its own agents and content level, and one being down doesn't hold up the others.
+Export is optional. Turn on Logfire, any number of [OpenTelemetry endpoints](docs/otel.md), or both. Each endpoint has its own agents and content level.
 
 ---
 

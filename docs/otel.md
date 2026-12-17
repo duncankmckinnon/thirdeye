@@ -59,9 +59,7 @@ thirdeye otel enable --name team --endpoint https://collector.example \
   --header x-api-key --content metadata --platform claude
 ```
 
-`test` and `disable` cover every endpoint unless you pass `--name`. Endpoints are
-sent to in parallel, and each keeps its own record of the turns it received, so
-one that is slow or down does not hold up or repeat the others.
+`test` and `disable` cover every endpoint unless you pass `--name`.
 
 ## Full content or metadata only
 
@@ -107,5 +105,4 @@ much a backend makes of those attributes varies.
 3. `thirdeye list` shows whether the session was captured at all.
 
 Short outages are retried for a few seconds. After that the turn is dropped from
-the export, never from the local store. A failure at one destination does not
-affect the other.
+the export, never from the local store.
