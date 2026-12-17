@@ -1,6 +1,6 @@
 ---
 name: thirdeye-logfire
-description: Set up, verify, disable, or troubleshoot thirdeye's live Pydantic Logfire export and Logfire MCP access for Claude Code, Codex, Cursor, Antigravity, or Grok Build (grok CLI). Use for thirdeye Logfire tokens, missing spans, export status, MCP connection, Cursor Cloud / remote VM installs, and integration diagnostics; do not use for instrumenting unrelated applications directly with the Logfire SDK.
+description: Set up, verify, disable, or troubleshoot thirdeye's live Pydantic Logfire export and Logfire MCP access for Claude Code, Codex, Cursor, GitHub Copilot, Antigravity, Grok Build (grok CLI), OpenCode, or Pi. Use for thirdeye Logfire tokens, missing spans, export status, MCP connection, Cursor Cloud / remote VM installs, and integration diagnostics; do not use for instrumenting unrelated applications directly with the Logfire SDK.
 ---
 
 # Set up thirdeye Logfire export

@@ -1,8 +1,17 @@
 # Copilot capture and reconciliation
 
-thirdeye's Copilot integration is local, archive-first CLI capture. It supports
-GitHub Copilot recordings; it does not claim support for native VS Code,
-Copilot cloud history, or Copilot as an evaluator/Ask backend.
+thirdeye captures GitHub Copilot in three places:
+
+| Where | Set up with |
+| :--- | :--- |
+| Copilot CLI | `thirdeye add --copilot` |
+| VS Code Copilot Chat | `thirdeye copilot vscode install` |
+| Copilot Coding Agent (cloud) | `thirdeye copilot cloud init` |
+
+Most of this page covers CLI capture, which archives Copilot's own recordings
+first and derives turns and usage from that archive. For the other two, see
+[VS Code, Cloud, and the background watcher](#vs-code-cloud-and-the-background-watcher).
+Copilot cannot be used as an evaluator or Ask backend.
 
 ## V1 archive to V2 projections
 
@@ -158,7 +167,7 @@ concurrent-tool, nested-child, and uncertain-attribution behavior. They are
 deterministic regression inputs, not live validation. Optional future live
 tests remain separate and require no CI credentials.
 
-## VS Code Copilot Chat, Hook-Only Turns, Cloud Agent, and Background Watcher
+## VS Code, Cloud, and the background watcher
 
 In addition to CLI archive capture, `thirdeye` supports four complementary workflows
 under `thirdeye copilot`:
@@ -170,7 +179,7 @@ under `thirdeye copilot`:
   on macOS, `%APPDATA%/Code/User/settings.json` on Windows, `$XDG_CONFIG_HOME/Code/User/settings.json`
   on Linux). `thirdeye copilot vscode sync` (and the background watcher)
   incrementally ingest OTLP `resourceSpans` or flat span JSONL objects into
-  local `Store` sessions tagged `vscode`, `UsageStore` rows, and Logfire turns.
+  local `Store` sessions tagged `vscode`, `UsageStore` rows, and exported turns.
 - **Hook-Only Turn Reconstruction (`hook_turns.py`)**:
   When a session only produces Copilot hooks (no CLI `events.jsonl` or SQLite
   transcripts), `turns.build_turns` falls back to `build_hook_only_turns`,

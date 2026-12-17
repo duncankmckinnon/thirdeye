@@ -6,7 +6,7 @@
 
 **See everything your coding agents actually do.**
 
-One durable, local-first flight recorder for every AI coding agent on your machine and in the cloud — searchable from the terminal, inspectable in a local UI, gradable by agents, and streamed live to Pydantic Logfire.
+One durable, local-first flight recorder for every AI coding agent on your machine and in the cloud — searchable from the terminal, inspectable in a local UI, gradable by agents, and streamed live to Pydantic Logfire or any OpenTelemetry backend.
 
 [![PyPI](https://img.shields.io/pypi/v/thrdi.svg)](https://pypi.org/project/thrdi/)
 [![Homebrew](https://img.shields.io/badge/homebrew-duncankmckinnon%2Ftap-orange)](https://github.com/duncankmckinnon/homebrew-tap)
@@ -127,6 +127,16 @@ thirdeye grok cloud init --with-environment # scaffold .grok/hooks/ + .cursor/ h
 ```
 
 *(Compatible `thirdeye cursor ...` aliases remain supported across all Cloud subcommands.)*
+
+**GitHub Copilot** has its own commands for VS Code, the Copilot Coding Agent, and a background watcher:
+
+```bash
+thirdeye copilot vscode install             # capture Copilot Chat in VS Code
+thirdeye copilot cloud init --with-workflow # add Coding Agent hooks & setup workflow to a repo
+thirdeye copilot enable                     # keep CLI and VS Code capture running in the background
+```
+
+See the [Copilot guide](docs/copilot-capture.md).
 
 ---
 

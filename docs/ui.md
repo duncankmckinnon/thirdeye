@@ -17,16 +17,16 @@ Using pipx? Install thirdeye normally: `pipx install thrdi`.
 ## Launch
 
 ```bash
-thirdeye ui                        # http://127.0.0.1:8765 by default
+thirdeye ui                        # picks a free port on 127.0.0.1
 thirdeye serve                     # alias for `thirdeye ui`
-thirdeye ui --port 9000            # pick a port
+thirdeye ui --port 9000            # use a specific port
 thirdeye serve --port 9000         # same flags as `ui`
 thirdeye ui --host 127.0.0.1       # interface to bind (loopback only)
 thirdeye ui --no-browser           # don't auto-open the browser
 ```
 
-The CLI opens your default browser unless `--no-browser` is passed. Ctrl-C
-stops the server.
+The CLI prints the address and opens your default browser unless `--no-browser`
+is passed. Ctrl-C stops the server.
 
 ## What you can do
 
@@ -88,25 +88,29 @@ stops the server.
 - **Live-tail open sessions.** Sessions that are still receiving
   events stream new entries into the tree in real time via
   Server-Sent Events. No refresh needed.
+- **Settings.** `/settings` shows whether Logfire export is on, and
+  lets you save a Logfire write token or dataset API key, or turn
+  export off. Other OpenTelemetry endpoints are managed with
+  [`thirdeye otel`](otel.md).
 
-## Logfire span tree
+## Exported span tree
 
 With Logfire or [OpenTelemetry export](otel.md) enabled, each session is also a
 trace whose spans nest the way the session view nests events: an
-`agent-turn` contains a `chat` span, which contains `tool` spans.
+`invoke_agent` span contains a `chat` span, which contains `tool` spans.
 
 For local Cursor IDE and CLI sessions, a dispatched subagent is exported as its
-own `agent-turn` under the `Task` tool span that launched it. CLI children nest
+own `invoke_agent` span under the `Task` tool span that launched it. CLI children nest
 their tool calls under that child turn when the child's hooks share the derived
 Task generation. IDE children run in a separate conversation; their tools are
 joined from that child session when the child transcript records `turn_ended`
 (including backgrounded Tasks that never fire `subagentStop`):
 
 ```text
-agent-turn
+invoke_agent
 └── chat
     └── tool: Task
-        └── agent-turn (Cursor subagent)
+        └── invoke_agent (Cursor subagent)
             └── chat
                 └── tool: read_file
 ```
@@ -140,7 +144,7 @@ Inside the session tree:
 thirdeye with `pip install --upgrade --force-reinstall thrdi`.
 
 **`OSError: [Errno 48] Address already in use`** — another process holds the
-port. Pass `--port` with a free port, or stop the other process.
+port you asked for. Leave out `--port` to get a free one, or pass another.
 
 **Browser didn't open** — pass `--no-browser` to suppress the auto-open and
 copy the printed URL manually. On headless machines, always use
