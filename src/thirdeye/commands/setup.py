@@ -24,9 +24,9 @@ from thirdeye.platforms.pi.install import INSTALL_NOTE as PI_INSTALL_NOTE
 
 _PLATFORM_LABELS = {
     "claude": "Claude Code",
-    "codex": "Codex CLI",
+    "codex": "Codex",
     "cursor": "Cursor",
-    "copilot": "GitHub Copilot CLI",
+    "copilot": "Copilot",
     "antigravity": "Antigravity",
     "grok": "Grok Build",
     "opencode": "OpenCode",
@@ -35,7 +35,7 @@ _PLATFORM_LABELS = {
 
 _SKILL_TARGET_LABELS = {
     skill.CLAUDE_TARGET: "Claude Code",
-    skill.CODEX_TARGET: "Codex CLI",
+    skill.CODEX_TARGET: "Codex",
     skill.GROK_TARGET: "Grok Build",
     skill.DEFAULT_TARGET: "shared agent skills",
 }

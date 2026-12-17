@@ -19,8 +19,8 @@ The PyPI package is `thrdi`; the installed commands are `thirdeye` and `thrdi`
 thirdeye add --claude       # Claude Code
 thirdeye add --codex        # Codex
 thirdeye add --cursor       # Cursor
-thirdeye add --copilot      # GitHub Copilot
-thirdeye add --antigravity  # Google Antigravity (App, IDE, agy CLI)
+thirdeye add --copilot      # Copilot
+thirdeye add --antigravity  # Antigravity (App, IDE, agy CLI)
 thirdeye add --grok         # Grok Build (grok CLI)
 thirdeye add --opencode     # OpenCode 1 and 2
 thirdeye add --pi           # Pi
@@ -34,7 +34,7 @@ Logfire or OpenTelemetry endpoints together, run `thirdeye setup`.
 Hook entries are written into each platform's own config file: Claude Code
 uses `~/.claude/settings.json`, Codex uses `~/.codex/config.toml`,
 Cursor uses `~/.cursor/hooks.json`
-(covering both the IDE chat and the `cursor-agent` CLI), GitHub Copilot
+(covering both the IDE chat and the `cursor-agent` CLI), Copilot
 uses `$COPILOT_HOME/hooks/thirdeye.json` (default `~/.copilot/hooks/thirdeye.json`),
 Antigravity installs a local plugin at `~/.gemini/config/plugins/thirdeye/`
 (`plugin.json` + `hooks.json`, covering Antigravity App, IDE, and `agy` CLI),
@@ -135,9 +135,9 @@ are not exported later.
 - Usage outside a turn (cache warming, `/compact`, branch summaries) counts in
   `thirdeye usage` but is not exported.
 
-## GitHub Copilot capture
+## Copilot capture
 
-GitHub Copilot capture is archive-first and durable: thirdeye keeps the immutable
+Copilot capture is archive-first and durable: thirdeye keeps the immutable
 V1 raw archive from the selected Copilot home and derives V2 projections from it
 for reconstructed turns, usage accounting, and export eligibility. The raw
 archive is preserved even if the original Copilot files are later removed, and
@@ -169,7 +169,7 @@ or other Copilot files.
 For VS Code Copilot Chat, `thirdeye copilot vscode install` enables
 `github.copilot.chat.otel.*` file export and `thirdeye copilot enable` manages a
 cross-platform background watcher (`thirdeye copilot watch --service`) that polls
-both CLI recordings and VS Code OTel JSONL output. For GitHub Copilot Coding
+both CLI recordings and VS Code OTel JSONL output. For Copilot Coding
 Agent Cloud, `thirdeye copilot cloud init --with-workflow` installs fail-open
 `.github/hooks/thirdeye.json` + `.github/hooks/thirdeye_hook.sh` and optional
 `.github/workflows/copilot-setup-steps.yml`; local sessions skip project hooks

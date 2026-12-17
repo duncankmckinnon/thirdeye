@@ -163,7 +163,7 @@ def test_setup_offers_to_replace_a_foreign_codex_notifier(
     assert result.exit_code == 0, result.output
     assert "existing-notifier" in result.output
     assert "may disable features" in result.output
-    assert "Installed tracing for Codex CLI" in result.output
+    assert "Installed tracing for Codex" in result.output
     assert "thirdeye-codex-notify" in config_file.read_text()
 
 
@@ -285,7 +285,7 @@ def test_skill_targets_follow_configured_agents(platforms: list[str], targets: l
 
 def test_setup_can_install_copilot_tracing(monkeypatch: pytest.MonkeyPatch) -> None:
     platforms = {name: _fake_platform(name) for name in _ALL_PLATFORMS}
-    platforms["copilot"].display_name = "GitHub Copilot CLI"
+    platforms["copilot"].display_name = "Copilot"
     _fake_resolver(monkeypatch, platforms)
     monkeypatch.setattr("thirdeye.commands.setup.logfire_cmd.is_available", lambda: False)
 
@@ -294,7 +294,7 @@ def test_setup_can_install_copilot_tracing(monkeypatch: pytest.MonkeyPatch) -> N
     assert result.exit_code == 0, result.output
     platforms["copilot"].install.assert_called_once()
     platforms["claude"].install.assert_not_called()
-    assert "Installed tracing for GitHub Copilot CLI" in result.output
+    assert "Installed tracing for Copilot" in result.output
 
 
 def test_setup_can_install_antigravity_tracing_and_plugin_skills(

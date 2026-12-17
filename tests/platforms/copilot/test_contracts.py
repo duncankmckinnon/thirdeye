@@ -64,7 +64,7 @@ def _round_trip(value: dict[str, Any]) -> dict[str, Any]:
 
 def test_platform_identity_constants():
     assert PLATFORM_NAME == "copilot"
-    assert DISPLAY_NAME == "GitHub Copilot CLI"
+    assert DISPLAY_NAME == "Copilot"
 
 
 def test_schema_version_is_frozen_at_one():

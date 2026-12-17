@@ -10,7 +10,7 @@ from tests.shared.otlp_collector import Collector, running_collector
 from thirdeye.commands.export_setup import configure_exports
 from thirdeye.config import Config, LogfireSettings, OtelSettings
 
-AGENTS = {"claude": "Claude Code", "codex": "Codex CLI", "pi": "Pi"}
+AGENTS = {"claude": "Claude Code", "codex": "Codex", "pi": "Pi"}
 
 
 @pytest.fixture

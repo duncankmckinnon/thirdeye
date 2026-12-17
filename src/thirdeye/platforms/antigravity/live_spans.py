@@ -1,4 +1,4 @@
-"""Live mid-turn OTel span emission for Google Antigravity.
+"""Live mid-turn OTel span emission for Antigravity.
 
 Emits completed ``chat`` and ``tool`` spans during a running turn (on
 ``PostToolUse`` / ``PostInvocation``) using deterministic span IDs so Logfire

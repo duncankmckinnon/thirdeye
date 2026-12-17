@@ -7,7 +7,7 @@ from thirdeye.eval.agents.base import AgentAdapter, AgentConfig, OutputFormat
 
 
 class CodexAdapter(AgentAdapter):
-    """Adapter for the OpenAI Codex CLI.
+    """Adapter for the Codex CLI.
 
     Uses ``codex exec --sandbox read-only --json {prompt}`` for
     non-interactive read-only execution with NDJSON output. The final

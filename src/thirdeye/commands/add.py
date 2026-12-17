@@ -41,13 +41,11 @@ def _platform_options(fn):
     fn = click.option("--opencode", "platform_flag", flag_value="opencode", help="OpenCode.")(fn)
     fn = click.option("--grok", "platform_flag", flag_value="grok", help="Grok Build.")(fn)
     fn = click.option(
-        "--antigravity", "platform_flag", flag_value="antigravity", help="Google Antigravity."
+        "--antigravity", "platform_flag", flag_value="antigravity", help="Antigravity."
     )(fn)
-    fn = click.option(
-        "--copilot", "platform_flag", flag_value="copilot", help="GitHub Copilot CLI."
-    )(fn)
+    fn = click.option("--copilot", "platform_flag", flag_value="copilot", help="Copilot.")(fn)
     fn = click.option("--cursor", "platform_flag", flag_value="cursor", help="Cursor.")(fn)
-    fn = click.option("--codex", "platform_flag", flag_value="codex", help="Codex CLI.")(fn)
+    fn = click.option("--codex", "platform_flag", flag_value="codex", help="Codex.")(fn)
     fn = click.option("--claude", "platform_flag", flag_value="claude", help="Claude Code.")(fn)
     return fn
 

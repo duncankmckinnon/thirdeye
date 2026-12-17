@@ -296,9 +296,7 @@ def _print_status(
     )
 
 
-@click.group(
-    name="copilot", help="Capture and trace GitHub Copilot CLI, VS Code, and Cloud sessions."
-)
+@click.group(name="copilot", help="Capture and trace Copilot CLI, VS Code, and Cloud sessions.")
 def copilot_group() -> None:
     pass
 
@@ -703,9 +701,7 @@ def vscode_status_cmd(settings_path: Path | None, variant: str, as_json: bool) -
         )
 
 
-@copilot_group.group(
-    "cloud", help="Scaffold repository hooks for GitHub Copilot Coding Agent Cloud."
-)
+@copilot_group.group("cloud", help="Scaffold repository hooks for Copilot Coding Agent Cloud.")
 def cloud_group() -> None:
     pass
 

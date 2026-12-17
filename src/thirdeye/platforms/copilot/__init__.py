@@ -1,4 +1,4 @@
-"""Read-only capture support for GitHub Copilot CLI recordings."""
+"""Read-only capture support for Copilot CLI recordings."""
 
 from __future__ import annotations
 

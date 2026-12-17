@@ -128,7 +128,7 @@ thirdeye grok cloud init --with-environment # scaffold .grok/hooks/ + .cursor/ h
 
 *(Compatible `thirdeye cursor ...` aliases remain supported across all Cloud subcommands.)*
 
-**GitHub Copilot** has its own commands for VS Code, the Copilot Coding Agent, and a background watcher:
+**Copilot** has its own commands for VS Code, the Copilot Coding Agent, and a background watcher:
 
 ```bash
 thirdeye copilot vscode install             # capture Copilot Chat in VS Code

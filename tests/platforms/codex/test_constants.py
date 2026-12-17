@@ -14,7 +14,7 @@ def test_platform_name():
 
 
 def test_display_name():
-    assert DISPLAY_NAME == "Codex CLI"
+    assert DISPLAY_NAME == "Codex"
 
 
 def test_config_file_under_codex_dir():

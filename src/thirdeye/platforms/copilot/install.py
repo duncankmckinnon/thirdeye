@@ -1,4 +1,4 @@
-"""Installation of thirdeye's passive GitHub Copilot CLI hooks.
+"""Installation of thirdeye's passive Copilot CLI hooks.
 
 Copilot reads version-1 hook documents from ``$COPILOT_HOME/hooks``.  This
 module owns only ``thirdeye.json`` and only command entries whose executable
