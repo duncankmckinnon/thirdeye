@@ -42,7 +42,7 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 | **Cursor** | CLI · IDE · App | `thirdeye add --cursor` | Hooks + history · shell/MCP · cost |
 | **Antigravity** | CLI · IDE · App | `thirdeye add --antigravity` | Plugin hooks · reasoning effort · cost |
 | **Copilot** | CLI · IDE | `thirdeye add --copilot` | Hooks + archive sync · opt-in export |
-| **OpenCode** | CLI · App | `thirdeye add --opencode` | Plugin + database · subagents · cost |
+| **OpenCode** | CLI · IDE · App | `thirdeye add --opencode` | Plugin + database · subagents · cost |
 | **Pi** | CLI | `thirdeye add --pi` | Extension + session files · forks · cost |
 
 **Cloud Agents** run on remote VMs, so they are captured differently: by a background watcher on your machine, or by hooks inside the VM. See [Always-On Cloud Agents](#always-on-cloud-agents).
