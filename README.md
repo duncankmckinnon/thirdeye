@@ -40,7 +40,7 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 | **Codex** | CLI · IDE · App | `thirdeye add --codex` | Hooks + `notify` + rollout files |
 | **Grok Build** | CLI · IDE · App | `thirdeye add --grok` | Hooks + session files |
 | **Cursor** | CLI · IDE · App | `thirdeye add --cursor` | Hooks + local history |
-| **Antigravity** | CLI · IDE · App | `thirdeye add --antigravity` | Plugin hooks + transcripts |
+| **Antigravity** | CLI · IDE · App | `thirdeye add --antigravity` | Hooks + transcripts |
 | **Copilot** | CLI · IDE | `thirdeye add --copilot` | Hooks + transcripts + database |
 | **OpenCode** | CLI · IDE · App | `thirdeye add --opencode` | Plugin + database |
 | **Pi** | CLI | `thirdeye add --pi` | Extension + session files |
