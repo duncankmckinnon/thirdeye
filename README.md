@@ -57,12 +57,12 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 flowchart LR
     LOCAL["<b>Local Agents</b><br/>Claude · Codex · Grok<br/>Cursor · Antigravity<br/>Copilot · OpenCode · Pi"] --> STORE["<b>~/.thirdeye</b><br/>Append-Only<br/>Local Store"]
     CLOUD["<b>Cloud Agents</b><br/>In-VM Hooks<br/>or Auto Watcher"] --> STORE
-    STORE ---> CLI["<b>CLI & Web UI</b><br/>list · search · usage · ui"]
-    STORE ---> EVAL["<b>Skills & Evals</b><br/>thirdeye eval · review"]
     STORE -. "completed<br/>turns" .-> WORKER{{"<b>Export Worker</b><br/>Routes by Agent"}}
     WORKER -. "all agents" .-> LF["<b>Pydantic Logfire</b><br/>Traces · Tool Trees · Cost"]
     WORKER -. "all or chosen agents" .-> OTEL["<b>OpenTelemetry Endpoint</b><br/>e.g. Full Content"]
     WORKER -. "all or chosen agents" .-> OTEL2["<b>Another Endpoint</b><br/>e.g. Metadata Only"]
+    STORE --> CLI["<b>CLI & Web UI</b><br/>list · search · usage · ui"]
+    STORE --> EVAL["<b>Skills & Evals</b><br/>thirdeye eval · review"]
 ```
 
 Export is optional. Turn on Logfire, any number of [OpenTelemetry endpoints](docs/otel.md), or both. Each endpoint has its own agents and content level, and one being down doesn't hold up the others.
