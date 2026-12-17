@@ -27,7 +27,7 @@ a pull request:
 ```bash
 uv run pytest tests/platforms/cursor -q
 uv run pytest -q
-uv run ruff check .
+uv run pre-commit run --all-files
 ```
 
 Add or update tests for behavior changes. Tests must be hermetic: do not read

@@ -2,10 +2,9 @@
 
 Windows support is **experimental**. The test suite runs on `windows-latest` in
 CI on Python 3.12, and Claude Code tracing is the verified
-integration. The Codex, Cursor, and Copilot installers are implemented
-but have not been live-certified against those tools on Windows. Passing Copilot
-unit tests is not live certification of Copilot. Please file Windows issues
-at the [issue tracker](https://github.com/duncankmckinnon/thirdeye/issues).
+integration. The installers for the other tools are implemented but have not been
+live-certified against those tools on Windows; passing unit tests is not live
+certification. Please file Windows issues at the [issue tracker](https://github.com/duncankmckinnon/thirdeye/issues).
 
 Install with `pipx` or `uv` — Homebrew stays macOS/Linux only.
 
@@ -36,9 +35,9 @@ A copied skill does not track a thirdeye upgrade the way a symlink does. After
 `pipx upgrade thrdi` (or `uv tool upgrade thrdi`), rerun `thirdeye skills add --force`
 to refresh the copied skills.
 
-### 3. Unverified Codex, Cursor, and Copilot hooks
+### 3. Unverified hooks
 
-The Codex, Cursor, and Copilot installers are correct by construction
+The installers for tools other than Claude Code are correct by construction
 but have not been run against the real tools on Windows. How each tool invokes a
 hook command there — `cmd.exe`, PowerShell, or a direct `CreateProcess` — is
 unconfirmed, and therefore so is whether a path containing spaces needs quoting.
