@@ -34,16 +34,16 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 
 ## Supported Tools & Harnesses
 
-| Tool | Works in | Setup | Capture |
+| Tool | Works in | Setup | Captured via |
 | :--- | :--- | :--- | :--- |
-| **Claude Code** | CLI · IDE · App | `thirdeye add --claude` | Hooks + transcripts · subagents · cost |
-| **Codex** | CLI · IDE · App | `thirdeye add --codex` | Hooks + `notify` · rollouts · cost |
-| **Grok Build** | CLI · IDE · App | `thirdeye add --grok` | Passive hooks · exact `costUsdTicks` |
-| **Cursor** | CLI · IDE · App | `thirdeye add --cursor` | Hooks + history · shell/MCP · cost |
-| **Antigravity** | CLI · IDE · App | `thirdeye add --antigravity` | Plugin hooks · reasoning effort · cost |
-| **Copilot** | CLI · IDE | `thirdeye add --copilot` | Hooks + archive sync · opt-in export |
-| **OpenCode** | CLI · IDE · App | `thirdeye add --opencode` | Plugin + database · subagents · cost |
-| **Pi** | CLI | `thirdeye add --pi` | Extension + session files · forks · cost |
+| **Claude Code** | CLI · IDE · App | `thirdeye add --claude` | Hooks + transcripts |
+| **Codex** | CLI · IDE · App | `thirdeye add --codex` | Hooks + `notify` + rollout files |
+| **Grok Build** | CLI · IDE · App | `thirdeye add --grok` | Hooks + session files |
+| **Cursor** | CLI · IDE · App | `thirdeye add --cursor` | Hooks + local history |
+| **Antigravity** | CLI · IDE · App | `thirdeye add --antigravity` | Plugin hooks + transcripts |
+| **Copilot** | CLI · IDE | `thirdeye add --copilot` | Hooks + transcripts + database |
+| **OpenCode** | CLI · IDE · App | `thirdeye add --opencode` | Plugin + database |
+| **Pi** | CLI | `thirdeye add --pi` | Extension + session files |
 
 **Cloud Agents** run on remote VMs, so they are captured differently: by a background watcher on your machine, or by hooks inside the VM. See [Always-On Cloud Agents](#always-on-cloud-agents).
 
