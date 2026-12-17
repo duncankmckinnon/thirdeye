@@ -1,4 +1,4 @@
-"""Hook-only turn reconstruction fallback for GitHub Copilot sessions.
+"""Hook-only turn reconstruction fallback for Copilot sessions.
 
 When Copilot CLI JSONL transcripts and session stores are unavailable (for
 example during VS Code hook-only capture or Copilot Coding Agent cloud runs),

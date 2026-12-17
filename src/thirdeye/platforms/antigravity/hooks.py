@@ -1,4 +1,4 @@
-"""Fail-open stdin hook dispatcher for Google Antigravity."""
+"""Fail-open stdin hook dispatcher for Antigravity."""
 
 from __future__ import annotations
 

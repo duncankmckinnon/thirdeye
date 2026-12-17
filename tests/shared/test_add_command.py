@@ -334,7 +334,7 @@ def test_add_codex_calls_install(monkeypatch):
     from unittest.mock import MagicMock
 
     mock_platform = MagicMock()
-    mock_platform.display_name = "Codex CLI"
+    mock_platform.display_name = "Codex"
     mock_cls = MagicMock(return_value=mock_platform)
 
     monkeypatch.setitem(PLATFORMS, "codex", mock_cls)
@@ -350,7 +350,7 @@ def test_add_codex_writes_config(tmp_path: Path, monkeypatch):
     r = CliRunner().invoke(main, ["add", "--codex"])
     assert r.exit_code == 0, r.output
     assert "Installed" in r.output
-    assert "Codex CLI" in r.output
+    assert "Codex" in r.output
     text = config.read_text()
     assert "notify" in text
     assert "thirdeye" in text
@@ -360,7 +360,7 @@ def test_remove_codex_calls_uninstall(monkeypatch):
     from unittest.mock import MagicMock
 
     mock_platform = MagicMock()
-    mock_platform.display_name = "Codex CLI"
+    mock_platform.display_name = "Codex"
     mock_cls = MagicMock(return_value=mock_platform)
 
     monkeypatch.setitem(PLATFORMS, "codex", mock_cls)
@@ -378,7 +378,7 @@ def test_remove_codex_removes_notify(tmp_path: Path, monkeypatch):
     r = runner.invoke(main, ["remove", "--codex"])
     assert r.exit_code == 0, r.output
     assert "Removed" in r.output
-    assert "Codex CLI" in r.output
+    assert "Codex" in r.output
 
 
 def test_codex_platform_name_matches_key():
@@ -430,7 +430,7 @@ def test_add_copilot_calls_install(monkeypatch):
     from unittest.mock import MagicMock
 
     mock_platform = MagicMock()
-    mock_platform.display_name = "GitHub Copilot CLI"
+    mock_platform.display_name = "Copilot"
     mock_cls = MagicMock(return_value=mock_platform)
 
     monkeypatch.setitem(PLATFORMS, "copilot", mock_cls)
@@ -447,14 +447,14 @@ def test_add_copilot_writes_hooks(tmp_path: Path, monkeypatch):
     r = CliRunner().invoke(main, ["add", "--copilot"])
     assert r.exit_code == 0, r.output
     assert hooks_file.exists()
-    assert "Installed tracing for GitHub Copilot CLI" in r.output
+    assert "Installed tracing for Copilot" in r.output
 
 
 def test_remove_copilot_calls_uninstall(monkeypatch):
     from unittest.mock import MagicMock
 
     mock_platform = MagicMock()
-    mock_platform.display_name = "GitHub Copilot CLI"
+    mock_platform.display_name = "Copilot"
     mock_cls = MagicMock(return_value=mock_platform)
 
     monkeypatch.setitem(PLATFORMS, "copilot", mock_cls)

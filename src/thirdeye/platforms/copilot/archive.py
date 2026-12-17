@@ -1,4 +1,4 @@
-"""Durable, local archive for raw GitHub Copilot CLI source evidence.
+"""Durable, local archive for raw Copilot CLI source evidence.
 
 This module is intentionally below composition: it knows neither how records
 are read nor how hooks are invoked.  Its only input is a fully composed

@@ -48,7 +48,7 @@ class TestCodexPlatformAttributes:
         from thirdeye.platforms.codex.install import CodexPlatform
 
         p = CodexPlatform(config_file=Path("/fake/config.toml"))
-        assert p.display_name == "Codex CLI"
+        assert p.display_name == "Codex"
 
     def test_is_platform_subclass(self):
         from thirdeye.platforms.base import Platform

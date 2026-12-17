@@ -10,7 +10,7 @@ import os
 from collections.abc import Mapping
 
 PLATFORM_NAME = "copilot"
-DISPLAY_NAME = "GitHub Copilot CLI"
+DISPLAY_NAME = "Copilot"
 SOURCE_SCHEMA_VERSION = 1
 # Compatibility-friendly names for consumers that refer to the record/event
 # envelope rather than the source format.  All three are the same V1 contract.
@@ -54,7 +54,7 @@ HOOK_EVENT_ALIASES = CLI_HOOK_EVENT_ALIASES
 HOOK_EVENTS = CLI_HOOK_EVENTS
 
 # Events installed into repository-local ``.github/hooks/thirdeye.json`` for
-# VS Code Agent hooks and GitHub Copilot Coding Agent cloud runners.
+# VS Code Agent hooks and Copilot Coding Agent cloud runners.
 PROJECT_HOOK_EVENTS: tuple[str, ...] = (
     "sessionStart",
     "sessionEnd",

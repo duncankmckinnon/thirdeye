@@ -1,6 +1,6 @@
 # Copilot capture and reconciliation
 
-thirdeye captures GitHub Copilot in three places:
+thirdeye captures Copilot in three places:
 
 | Where | Set up with |
 | :--- | :--- |

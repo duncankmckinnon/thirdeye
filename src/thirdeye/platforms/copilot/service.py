@@ -91,7 +91,7 @@ def build_copilot_watch_spec(
     return ServiceSpec(
         name=name,
         label=label,
-        description="thirdeye GitHub Copilot (CLI & VS Code) background watcher",
+        description="thirdeye Copilot (CLI & VS Code) background watcher",
         argv=argv,
         env=env,
         log_path=copilot_watch_log_path(config),
