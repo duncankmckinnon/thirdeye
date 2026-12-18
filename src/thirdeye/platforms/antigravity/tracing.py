@@ -20,6 +20,7 @@ from thirdeye.platforms.antigravity.transcript import (
     REASONING_EFFORT_ATTR,
     decode_tool_args,
     extract_compaction_steps,
+    extract_system_message,
     extract_user_request,
     normalize_iso_ms,
     parse_generic_step_content,
@@ -343,8 +344,8 @@ def extract_llm_calls(
     fallback_start_ts: str = "",
     fallback_end_ts: str = "",
 ) -> tuple[list[LlmCallSpanDict], str]:
-    """Reconstruct ``LlmCallSpanDict`` entries and the user input text from transcript steps."""
-    calls, first_user_text, _ = extract_turn_details(
+    """Reconstruct ``LlmCallSpanDict`` entries and the turn's input text from transcript steps."""
+    calls, input_text, _ = extract_turn_details(
         steps,
         session_id=session_id,
         tool_events=tool_events,
@@ -352,7 +353,7 @@ def extract_llm_calls(
         fallback_start_ts=fallback_start_ts,
         fallback_end_ts=fallback_end_ts,
     )
-    return calls, first_user_text
+    return calls, input_text
 
 
 def extract_turn_details(
@@ -364,7 +365,12 @@ def extract_turn_details(
     fallback_start_ts: str = "",
     fallback_end_ts: str = "",
 ) -> tuple[list[LlmCallSpanDict], str, list[PermissionRequestSpanDict]]:
-    """Reconstruct ``(llm_calls, first_user_text, permission_requests)`` from transcript steps."""
+    """Reconstruct ``(llm_calls, input_text, permission_requests)`` from transcript steps.
+
+    ``input_text`` is what the user typed. A turn nobody typed (a subagent's
+    task, a message from another agent) opens with a ``SYSTEM_MESSAGE`` step
+    instead, and that message is its input.
+    """
     by_step, fallback_events = _index_tool_events(tool_events)
     calls: list[LlmCallSpanDict] = []
     permissions: list[PermissionRequestSpanDict] = []
@@ -372,6 +378,7 @@ def extract_turn_details(
     pending_input_parts: list[dict[str, Any]] = []
     pending_input_role = "user"
     first_user_text = ""
+    opening_system_text = ""
     seen_turn_content = False
     prev_ts = fallback_start_ts
 
@@ -417,6 +424,10 @@ def extract_turn_details(
             content = step.get("content")
             if isinstance(content, str) and content:
                 pending_input_parts.append({"type": "text", "content": content})
+                # Only a message ahead of the model's first response can be
+                # what started the turn; later ones arrive while it works.
+                if not calls and not opening_system_text:
+                    opening_system_text = extract_system_message(content)
             if step_ts:
                 prev_ts = _clamp_not_before(step_ts, fallback_start_ts)
             idx += 1
@@ -556,7 +567,7 @@ def extract_turn_details(
         prev_ts = _clamp_not_before(last_tool_end or call_end or prev_ts, fallback_start_ts)
         idx = look
 
-    return calls, first_user_text, permissions
+    return calls, first_user_text or opening_system_text, permissions
 
 
 def _reconstruct_child_turn_from_transcript(
@@ -729,7 +740,7 @@ def build_turn(
     norm_start = normalize_iso_ms(start_ts) or start_ts
     norm_end = normalize_iso_ms(end_ts) or end_ts or norm_start
 
-    all_llm_calls, tx_user_text, permissions = extract_turn_details(
+    all_llm_calls, tx_input_text, permissions = extract_turn_details(
         steps,
         session_id=session_id,
         tool_events=tool_events,
@@ -738,7 +749,10 @@ def build_turn(
         fallback_end_ts=norm_end,
     )
 
-    input_message = prompt or tx_user_text
+    # Antigravity keeps reporting the last typed prompt on turns nobody typed,
+    # so the hook's prompt only describes a turn that has a typed step of its own.
+    typed = any(step.get("type") == "USER_INPUT" for step in steps)
+    input_message = (prompt or tx_input_text) if typed or not tx_input_text else tx_input_text
     output_message = last_assistant_text(all_llm_calls)
     span_id_str = turn_span_id_override or str(turn_span_id(PLATFORM_NAME, session_id, turn_seq))
 

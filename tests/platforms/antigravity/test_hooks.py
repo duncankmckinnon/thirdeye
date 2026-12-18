@@ -472,3 +472,143 @@ def test_stop_splits_model_name_and_transcript_reasoning_effort(
     assert exported_calls[0]["attributes"]["thirdeye.reasoning_effort"] == "xhigh"
     assert exported_calls[0]["llm_calls"][0]["model"] == "gemini-4-hydrogen"
     assert exported_calls[0]["llm_calls"][0]["attributes"]["thirdeye.reasoning_effort"] == "xhigh"
+
+
+def test_system_message_turn_exports_message_as_turn_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A subagent's turn starts from a SYSTEM_MESSAGE step: no typed prompt, no USER_INPUT."""
+    compact = tmp_path / "transcript.jsonl"
+    full = tmp_path / "transcript_full.jsonl"
+    common = {
+        "conversationId": "conv-system-turn",
+        "cwd": str(tmp_path),
+        "transcriptPath": str(compact),
+        "modelName": "gemini-2.5-pro",
+        "lastUserInput": "",
+        "rootConversationId": "conv-root",
+    }
+
+    # Antigravity writes the triggering step only after PreInvocation returns.
+    _run_hook(monkeypatch, {**common, "hookEventName": "PreInvocation", "invocationNum": 0})
+    _write_transcript(
+        full,
+        [
+            {
+                "step_index": 0,
+                "source": "SYSTEM",
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "created_at": "2026-12-07T22:24:42Z",
+                "content": (
+                    "The following is a <SYSTEM_MESSAGE> not actually sent by the user. "
+                    "It is provided by the system as important information to pay "
+                    "attention to.\n\n<SYSTEM_MESSAGE>\n"
+                    "[Message] sender=conv-root content=Verify the build\n"
+                    "</SYSTEM_MESSAGE>"
+                ),
+            },
+            {
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-07T22:24:43Z",
+                "model": "gemini-2.5-pro",
+                "input_tokens": 100,
+                "output_tokens": 10,
+                "content": "Build verified.",
+            },
+        ],
+    )
+
+    exported: list[dict] = []
+    with patch(
+        "thirdeye.otel_export.export_turn",
+        side_effect=lambda cfg, sd, sid, plat, cwd, turn: exported.append(turn),
+    ):
+        _run_hook(
+            monkeypatch,
+            {**common, "hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL"},
+        )
+
+    assert len(exported) == 1
+    turn = exported[0]
+    assert turn["input_message"] == "[Message] sender=conv-root content=Verify the build"
+    assert turn["output_message"] == "Build verified."
+    # The chat span keeps what the model was actually sent, wrapper included.
+    sent = turn["llm_calls"][0]["input_messages"][0]["parts"][0]["content"]
+    assert sent.startswith("The following is a <SYSTEM_MESSAGE>")
+
+
+def test_system_message_turn_after_typed_turn_exports_only_its_own_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A message from another agent starts a turn of its own, after a typed one has ended."""
+    compact = tmp_path / "transcript.jsonl"
+    full = tmp_path / "transcript_full.jsonl"
+    common = {
+        "conversationId": "conv-mixed",
+        "cwd": str(tmp_path),
+        "transcriptPath": str(compact),
+        "modelName": "gemini-2.5-pro",
+        # Antigravity keeps reporting the last typed prompt on later turns.
+        "lastUserInput": "Start the workers",
+    }
+
+    def planner(step_index: int, content: str, output_tokens: int) -> dict:
+        return {
+            "step_index": step_index,
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-12-07T22:24:43Z",
+            "model": "gemini-2.5-pro",
+            "input_tokens": 100,
+            "output_tokens": output_tokens,
+            "content": content,
+        }
+
+    def append(step: dict) -> None:
+        with full.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(step) + "\n")
+
+    exported: list[dict] = []
+    with patch(
+        "thirdeye.otel_export.export_turn",
+        side_effect=lambda cfg, sd, sid, plat, cwd, turn: exported.append(turn),
+    ):
+        append(
+            {
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "created_at": "2026-12-07T22:24:42Z",
+                "content": "<USER_REQUEST>\nStart the workers\n</USER_REQUEST>",
+            }
+        )
+        _run_hook(monkeypatch, {**common, "hookEventName": "PreInvocation", "invocationNum": 0})
+        append(planner(1, "Workers started.", 10))
+        _run_hook(
+            monkeypatch, {**common, "hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL"}
+        )
+
+        _run_hook(monkeypatch, {**common, "hookEventName": "PreInvocation", "invocationNum": 0})
+        append(
+            {
+                "step_index": 2,
+                "type": "SYSTEM_MESSAGE",
+                "created_at": "2026-12-07T22:30:00Z",
+                "content": "<SYSTEM_MESSAGE>\n[Message] sender=worker content=Done\n</SYSTEM_MESSAGE>",
+            }
+        )
+        append(planner(3, "The worker finished.", 7))
+        _run_hook(
+            monkeypatch, {**common, "hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL"}
+        )
+
+    assert [t["input_message"] for t in exported] == [
+        "Start the workers",
+        "[Message] sender=worker content=Done",
+    ]
+    second = exported[1]
+    assert second["output_message"] == "The worker finished."
+    assert [c["call_id"] for c in second["llm_calls"]] == ["conv-mixed:step:3"]
+    assert second["usage"] == {"input_tokens": 100, "output_tokens": 7}

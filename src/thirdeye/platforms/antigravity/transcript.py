@@ -23,6 +23,11 @@ from typing import Any
 
 _DATETIME_RE = re.compile(r"\d{4}-?\d{2}-?\d{2}[T ]\d{2}:?\d{2}")
 _USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
+# Antigravity introduces the block with a sentence that itself names the tag,
+# so only a tag alone on its line opens the message.
+_SYSTEM_MESSAGE_RE = re.compile(
+    r"^<SYSTEM_MESSAGE>[ \t]*\r?\n(.*)</SYSTEM_MESSAGE>", re.DOTALL | re.MULTILINE
+)
 _TIMESTAMP_HEADER_RE = re.compile(r"^(Created At|Completed At):\s*(.+?)\s*$")
 COMPACTION_STEP_TYPES = frozenset({"CHECKPOINT", "COMPACT", "COMPACTION"})
 
@@ -80,6 +85,20 @@ def extract_user_request(content: object) -> str:
     match = _USER_REQUEST_RE.search(content)
     if match is not None:
         return match.group(1)
+    return content.strip()
+
+
+def extract_system_message(content: object) -> str:
+    """Strip the preamble and ``<SYSTEM_MESSAGE>`` wrapper from a ``SYSTEM_MESSAGE`` step.
+
+    Antigravity delivers a subagent's task, and messages between agents, as
+    system messages rather than user input.
+    """
+    if not isinstance(content, str):
+        return ""
+    match = _SYSTEM_MESSAGE_RE.search(content)
+    if match is not None:
+        return match.group(1).strip()
     return content.strip()
 
 
@@ -167,26 +186,48 @@ def read_transcript_steps(
     return steps, new_offset
 
 
-def latest_user_input_step(transcript_path: str | None) -> tuple[int | None, int, str | None]:
-    """Return ``(step_index, byte_offset, source_name)`` for the latest ``USER_INPUT`` step.
+def turn_start_step(transcript_path: str | None) -> tuple[int | None, int, str | None]:
+    """Locate where the turn now starting begins in the transcript.
 
-    Used when opening a turn marker on ``PreInvocation`` so ``build_turn`` starts
-    right at the triggering ``USER_INPUT`` frame even if the transcript already
-    contains it before the hook runs. Returns ``(None, size, source_name)`` if
-    no ``USER_INPUT`` step is present yet.
+    Returns ``(user_step_index, byte_offset, source_name)``. ``byte_offset`` is
+    where ``build_turn`` starts reading; ``user_step_index`` is the latest
+    ``USER_INPUT`` step anywhere in the transcript, which tells a new typed
+    prompt from another invocation of the same turn.
+
+    Called on ``PreInvocation``. Whatever started the turn follows the model's
+    last response: a typed prompt (``USER_INPUT``), which Antigravity has
+    usually written by now, or a ``SYSTEM_MESSAGE`` (a subagent's task, a
+    message from another agent), which it usually writes afterwards. With
+    neither there yet, the turn starts where the file ends. Anchoring at an
+    older prompt instead would hand this turn every step since that prompt.
     """
     path, _ = resolve_transcript_path(transcript_path)
     if path is None:
         return None, 0, None
     steps, end_offset = read_transcript_steps(path, 0)
+
+    user_step_idx: int | None = None
     for step in reversed(steps):
         if step.data.get("type") == "USER_INPUT":
-            step_idx = step.data.get("step_index")
-            idx_int = (
-                step_idx if isinstance(step_idx, int) and not isinstance(step_idx, bool) else None
-            )
-            return idx_int, step.offset, path.name
-    return None, end_offset, path.name
+            raw_idx = step.data.get("step_index")
+            if isinstance(raw_idx, int) and not isinstance(raw_idx, bool):
+                user_step_idx = raw_idx
+            break
+
+    unanswered: list[TranscriptStep] = []
+    for step in reversed(steps):
+        if step.data.get("type") == "PLANNER_RESPONSE":
+            break
+        unanswered.append(step)
+    unanswered.reverse()
+
+    for step in reversed(unanswered):
+        if step.data.get("type") == "USER_INPUT":
+            return user_step_idx, step.offset, path.name
+    for step in unanswered:
+        if step.data.get("type") == "SYSTEM_MESSAGE":
+            return user_step_idx, step.offset, path.name
+    return user_step_idx, end_offset, path.name
 
 
 def slice_turn_steps(
