@@ -27,9 +27,9 @@ from thirdeye.platforms.antigravity.transcript import (
     REASONING_EFFORT_ATTR,
     extract_compaction_steps,
     latest_assistant_text_since,
-    latest_user_input_step,
     slice_turn_steps,
     split_model_reasoning_effort,
+    turn_start_step,
 )
 from thirdeye.platforms.provenance import foreign_payload_reason
 from thirdeye.reader import SessionReader
@@ -481,7 +481,7 @@ def _handle_pre_invocation(payload: dict[str, Any]) -> None:
     raw_inv = payload.get("invocationNum")
     invocation_num = raw_inv if isinstance(raw_inv, int) and not isinstance(raw_inv, bool) else -1
     tx_path = _transcript_path(payload)
-    user_step_idx, tx_offset, tx_source = latest_user_input_step(tx_path)
+    user_step_idx, tx_offset, tx_source = turn_start_step(tx_path)
 
     marker = _read_open_turn(sd)
     if not _is_new_turn(

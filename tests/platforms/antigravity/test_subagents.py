@@ -140,33 +140,33 @@ def test_hook_driven_subagent_routes_export_to_parent_tool_span(
     }
 
     # Child conversation executes and stops asynchronously.
-    _write_transcript(
-        child_full,
-        [
-            {
-                "step_index": 0,
-                "type": "USER_INPUT",
-                "created_at": "2026-12-07T22:24:45Z",
-                "content": "Survey adapters",
-            },
-            {
-                "step_index": 1,
-                "type": "PLANNER_RESPONSE",
-                "created_at": "2026-12-07T22:24:46Z",
-                "model": "gemini-2.5-flash",
-                "input_tokens": 150,
-                "output_tokens": 60,
-                "content": "Found 4 adapters.",
-            },
-        ],
-    )
+    child_steps = [
+        {
+            "step_index": 0,
+            "type": "USER_INPUT",
+            "created_at": "2026-12-07T22:24:45Z",
+            "content": "Survey adapters",
+        },
+        {
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-12-07T22:24:46Z",
+            "model": "gemini-2.5-flash",
+            "input_tokens": 150,
+            "output_tokens": 60,
+            "content": "Found 4 adapters.",
+        },
+    ]
     child_common = {
         "conversationId": _CHILD_ID,
         "cwd": str(tmp_path),
         "transcriptPath": str(child_compact),
         "lastUserInput": "Survey adapters",
     }
+    # PreInvocation runs before the model is called, so its response is not written yet.
+    _write_transcript(child_full, child_steps[:1])
     _run_hook(monkeypatch, {**child_common, "hookEventName": "PreInvocation", "invocationNum": 0})
+    _write_transcript(child_full, child_steps)
 
     exported_sub: list[tuple] = []
     with patch(

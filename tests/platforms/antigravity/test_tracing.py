@@ -898,3 +898,164 @@ def test_extract_turn_details_detects_exit_codes_media_and_permissions() -> None
     assert perms[0]["tool_name"] == "run_command"
     assert perms[0]["attributes"]["thirdeye.permission.decision"] == "approved"
     assert perms[0]["attributes"]["antigravity.bypass_sandbox"] is True
+
+
+def _system_step(step_index: int, body: str) -> dict:
+    return {
+        "step_index": step_index,
+        "type": "SYSTEM_MESSAGE",
+        "created_at": "2026-12-07T22:24:42Z",
+        "content": (
+            "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is "
+            "provided by the system as important information to pay attention to.\n\n"
+            f"<SYSTEM_MESSAGE>\n{body}\n</SYSTEM_MESSAGE>"
+        ),
+    }
+
+
+def _planner_step(step_index: int, content: str) -> dict:
+    return {
+        "step_index": step_index,
+        "type": "PLANNER_RESPONSE",
+        "created_at": "2026-12-07T22:24:43Z",
+        "model": "gemini-2.5-pro",
+        "input_tokens": 100,
+        "output_tokens": 10,
+        "content": content,
+    }
+
+
+def test_extract_turn_details_input_text_prefers_user_then_opening_system_message() -> None:
+    from thirdeye.platforms.antigravity.tracing import extract_turn_details
+
+    def input_text(steps: list[dict]) -> str:
+        return extract_turn_details(steps, session_id="s", tool_events=[], is_full=True)[1]
+
+    user_step = {
+        "step_index": 1,
+        "type": "USER_INPUT",
+        "created_at": "2026-12-07T22:24:42Z",
+        "content": "<USER_REQUEST>\ntyped prompt\n</USER_REQUEST>",
+    }
+    # A turn a system message starts has no typed prompt; the message is its input.
+    assert input_text([_system_step(0, "do the task"), _planner_step(1, "ok")]) == "do the task"
+    # What the user typed wins over a system note delivered alongside it.
+    assert (
+        input_text([_system_step(0, "plan mode is off"), user_step, _planner_step(2, "ok")])
+        == "typed prompt"
+    )
+    # A system message that arrives after the model has answered is not the turn's input.
+    assert input_text([_planner_step(0, "working"), _system_step(1, "reminder")]) == ""
+
+
+def test_system_message_turn_exports_input_on_invoke_agent_span(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logfire = pytest.importorskip("logfire")
+    from logfire.testing import TestExporter
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+
+    from thirdeye import otel_export
+    from thirdeye.config import LogfireSettings
+
+    exporter = TestExporter()
+    otel_export._state["attempted"] = False
+    otel_export._state["instance"] = None
+    otel_export._state["id_generator"] = None
+    instance = logfire.configure(
+        send_to_logfire=False,
+        console=False,
+        additional_span_processors=[SimpleSpanProcessor(exporter)],
+        advanced=logfire.AdvancedOptions(id_generator=otel_export._id_generator()),
+    )
+    monkeypatch.setattr(otel_export, "_get_instance", lambda config, platform: instance)
+
+    cfg = Config(root=tmp_path / "te", logfire=LogfireSettings(enabled=True, token="fake"))
+    store = Store(cfg)
+    sid = "conv-system-otel"
+    cwd = str(tmp_path)
+    turn_seq = store.append_event(
+        session_id=sid, platform="antigravity", cwd=cwd, t="user_message", data={}
+    )
+    assert turn_seq is not None
+    stop_seq = store.append_event(
+        session_id=sid, platform="antigravity", cwd=cwd, t="assistant_message", data={}
+    )
+    assert stop_seq is not None
+
+    (tmp_path / "transcript_full.jsonl").write_text(
+        "\n".join(
+            json.dumps(s)
+            for s in [_system_step(0, "Verify the build"), _planner_step(1, "Build verified.")]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    sd = session_dir(cfg.root, "antigravity", sid)
+    turn = build_turn(
+        session_dir_=sd,
+        session_id=sid,
+        turn_seq=turn_seq,
+        stop_seq=stop_seq,
+        start_ts="2026-12-07T22:24:42.000Z",
+        end_ts="2026-12-07T22:24:44.000Z",
+        prompt="",
+        transcript_path=str(tmp_path / "transcript.jsonl"),
+        transcript_offset=0,
+        transcript_source="transcript_full.jsonl",
+    )
+    try:
+        otel_export._export_turn_inner(
+            config=cfg,
+            session_dir_=sd,
+            session_id=sid,
+            platform="antigravity",
+            cwd=cwd,
+            turn=turn,
+        )
+    finally:
+        otel_export._state["attempted"] = False
+        otel_export._state["instance"] = None
+        otel_export._state["id_generator"] = None
+
+    turn_spans = [
+        s
+        for s in exporter.exported_spans
+        if s.attributes.get("gen_ai.operation.name") == "invoke_agent"
+        and s.attributes.get("logfire.span_type") != "pending_span"
+    ]
+    assert len(turn_spans) == 1
+    attrs = turn_spans[0].attributes
+    assert json.loads(attrs["gen_ai.input.messages"]) == [
+        {"role": "user", "parts": [{"type": "text", "content": "Verify the build"}]}
+    ]
+    assert json.loads(attrs["gen_ai.output.messages"]) == [
+        {"role": "assistant", "parts": [{"type": "text", "content": "Build verified."}]}
+    ]
+
+
+def test_fallback_subagent_turn_takes_input_from_system_message(tmp_path: Path) -> None:
+    from thirdeye.platforms.antigravity.tracing import _reconstruct_child_turn_from_transcript
+
+    child_tx = tmp_path / "transcript_full.jsonl"
+    child_tx.write_text(
+        "\n".join(
+            json.dumps(s) for s in [_system_step(0, "subtask brief"), _planner_step(1, "sub-done")]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    child = _reconstruct_child_turn_from_transcript(
+        child_transcript=child_tx,
+        child_session_id="child",
+        parent_tool_call_id="call-1",
+        subagent_role="",
+        subagent_type="",
+        thirdeye_home=None,
+        parent_session_dir=tmp_path,
+        depth=0,
+    )
+    assert child is not None
+    assert child["input_message"] == "subtask brief"
+    assert child["output_message"] == "sub-done"
