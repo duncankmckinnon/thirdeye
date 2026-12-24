@@ -7,7 +7,6 @@ import os
 import shlex
 import shutil  # noqa: F401  -- kept importable so tests can monkeypatch shutil.which
 import sys
-import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -76,27 +75,6 @@ def _load_json_dict(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _atomic_write_text(path: Path, content: str, *, mode: int) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if not _compat.IS_WINDOWS:
-            try:
-                os.chmod(tmp_path, mode)
-            except OSError:
-                pass
-        fsops.replace(tmp_path, path)
-        fsops.sync_directory(path.parent)
-    except BaseException:
-        fsops.unlink(tmp_path, missing_ok=True)
-        raise
-
-
 def _load_strict(path: Path) -> dict[str, Any]:
     try:
         raw = fsops.read_text(path, encoding="utf-8")
@@ -119,7 +97,7 @@ def _load_strict(path: Path) -> dict[str, Any]:
 
 
 def _save_json(path: Path, data: dict[str, Any]) -> None:
-    _atomic_write_text(path, json.dumps(data, indent=2) + "\n", mode=0o644)
+    fsops.atomic_write_text(path, json.dumps(data, indent=2) + "\n", mode=0o644, sync_dir=True)
 
 
 def _handler_is_ours(entry: object) -> bool:
@@ -307,7 +285,7 @@ class GrokProjectHooks:
 
     def install(self) -> dict[str, Any]:
         data = _load_strict(self.hooks_file)
-        _atomic_write_text(self.shim_file, _PROJECT_SHIM_SOURCE, mode=0o755)
+        fsops.atomic_write_text(self.shim_file, _PROJECT_SHIM_SOURCE, mode=0o755, sync_dir=True)
 
         hooks = data["hooks"]
         desired_handler = {

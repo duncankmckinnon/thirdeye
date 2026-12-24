@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from thirdeye._compat import fsops
+from thirdeye._compat import IS_WINDOWS, fsops
 
 
 def test_replace_matches_os_replace(tmp_path: Path) -> None:
@@ -175,3 +175,111 @@ def test_read_text_windows_reraises_after_budget(
     with pytest.raises(PermissionError, match="still locked"):
         fsops.read_text(path)
     assert now == pytest.approx(fsops._RETRY_BUDGET_S)
+
+
+# -- atomic_write_text ---------------------------------------------------------
+
+
+def _record_steps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record the durability steps of a write, in order, while still doing them."""
+    steps: list[str] = []
+    real_fsync, real_replace = fsops.os.fsync, fsops.replace
+
+    def fsync(fd: int) -> None:
+        steps.append("fsync")
+        real_fsync(fd)
+
+    def replace(source: Path, destination: Path) -> None:
+        steps.append(f"replace {Path(source).name}")
+        real_replace(source, destination)
+
+    monkeypatch.setattr(fsops.os, "fsync", fsync)
+    monkeypatch.setattr(fsops, "replace", replace)
+    monkeypatch.setattr(fsops, "sync_directory", lambda path: steps.append(f"sync {path.name}"))
+    return steps
+
+
+def test_atomic_write_text_creates_parents_and_replaces(tmp_path: Path) -> None:
+    path = tmp_path / "a" / "b" / "state.json"
+
+    fsops.atomic_write_text(path, "old\n")
+    fsops.atomic_write_text(str(path), "n\u00e9w\n")
+
+    assert path.read_bytes() == "n\u00e9w\n".encode()
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_atomic_write_text_newline(tmp_path: Path) -> None:
+    path = tmp_path / "run.cmd"
+    fsops.atomic_write_text(path, "a\nb\n", newline="\r\n")
+    assert path.read_bytes() == b"a\r\nb\r\n"
+
+
+def test_atomic_write_text_default_steps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    steps = _record_steps(monkeypatch)
+    fsops.atomic_write_text(tmp_path / "f.json", "x")
+    assert steps[0] == "fsync"
+    assert steps[1].startswith("replace .f.json.") and steps[1].endswith(".tmp")
+    assert len(steps) == 2
+
+
+def test_atomic_write_text_optional_steps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    steps = _record_steps(monkeypatch)
+    fsops.atomic_write_text(tmp_path / "f.json", "x", prefix="f.json.", fsync=False, sync_dir=True)
+    assert steps[0].startswith("replace f.json.")
+    assert steps[1:] == [f"sync {tmp_path.name}"]
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="POSIX permission bits")
+def test_atomic_write_text_mode(tmp_path: Path) -> None:
+    fsops.atomic_write_text(tmp_path / "private", "x")
+    fsops.atomic_write_text(tmp_path / "script", "x", mode=0o755)
+    assert (tmp_path / "private").stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "script").stat().st_mode & 0o777 == 0o755
+
+
+def test_atomic_write_text_mode_is_best_effort(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[int] = []
+
+    def denied(path: Path, mode: int) -> None:
+        calls.append(mode)
+        raise PermissionError("chmod")
+
+    monkeypatch.setattr(fsops, "IS_WINDOWS", False)
+    monkeypatch.setattr(fsops.os, "chmod", denied)
+    fsops.atomic_write_text(tmp_path / "f", "x", mode=0o644)
+    assert calls == [0o644]
+    assert (tmp_path / "f").read_text(encoding="utf-8") == "x"
+
+
+def test_atomic_write_text_mode_ignored_on_windows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[int] = []
+    monkeypatch.setattr(fsops, "IS_WINDOWS", True)
+    monkeypatch.setattr(fsops.os, "chmod", lambda path, mode: calls.append(mode))
+    fsops.atomic_write_text(tmp_path / "f", "x", mode=0o644)
+    assert calls == []
+
+
+def test_atomic_write_text_failure_keeps_old_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "dir" / "f"
+    path.parent.mkdir()
+    path.write_text("old", encoding="utf-8")
+
+    with pytest.raises(UnicodeEncodeError):
+        fsops.atomic_write_text(path, "\ud800")
+
+    def broken(source: Path, destination: Path) -> None:
+        raise OSError("replace")
+
+    monkeypatch.setattr(fsops, "replace", broken)
+    with pytest.raises(OSError, match="replace"):
+        fsops.atomic_write_text(path, "new")
+
+    assert path.read_text(encoding="utf-8") == "old"
+    assert list(path.parent.iterdir()) == [path]

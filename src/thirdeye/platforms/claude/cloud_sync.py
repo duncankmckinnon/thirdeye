@@ -12,9 +12,7 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import re
-import tempfile
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -584,17 +582,7 @@ def _iso_or_none(value: Any) -> str | None:
 
 
 def _write_json(path: Path, data: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump(data, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        fsops.replace(temporary, path)
-    except BaseException:
-        fsops.unlink(Path(temporary), missing_ok=True)
-        raise
+    fsops.atomic_write_text(path, json.dumps(data), prefix=f"{path.name}.")
 
 
 def _log(

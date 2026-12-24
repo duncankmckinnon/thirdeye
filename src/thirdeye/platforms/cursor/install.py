@@ -6,7 +6,6 @@ import re
 import shlex
 import shutil  # noqa: F401  -- kept importable so tests can monkeypatch shutil.which
 import sys
-import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -131,27 +130,6 @@ exit 0
 """
 
 
-def _atomic_write_text(path: Path, content: str, *, mode: int) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if not _compat.IS_WINDOWS:
-            try:
-                os.chmod(tmp_path, mode)
-            except OSError:
-                pass
-        fsops.replace(tmp_path, path)
-        fsops.sync_directory(path.parent)
-    except BaseException:
-        unlink(tmp_path, missing_ok=True)
-        raise
-
-
 def _load(path: Path) -> dict:
     if not path.exists():
         return {"version": 1, "hooks": {}}
@@ -190,7 +168,7 @@ def _load_strict(path: Path) -> dict[str, Any]:
 
 
 def _save(path: Path, data: dict) -> None:
-    _atomic_write_text(path, json.dumps(data, indent=2) + "\n", mode=0o644)
+    fsops.atomic_write_text(path, json.dumps(data, indent=2) + "\n", mode=0o644, sync_dir=True)
 
 
 def _is_ours(entry: object) -> bool:
@@ -344,7 +322,7 @@ class CursorProjectHooks:
         data = _load_strict(self.hooks_file)
         env_data = self._prepare_environment() if with_environment else None
 
-        _atomic_write_text(self.shim_file, _PROJECT_SHIM_SOURCE, mode=0o755)
+        fsops.atomic_write_text(self.shim_file, _PROJECT_SHIM_SOURCE, mode=0o755, sync_dir=True)
         for legacy in _LEGACY_PROJECT_SHIM_NAMES:
             unlink(self.shim_file.parent / legacy, missing_ok=True)
 

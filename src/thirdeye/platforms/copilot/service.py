@@ -3,16 +3,11 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import os
-import tempfile
 from collections.abc import Iterator
-from dataclasses import replace
 from pathlib import Path
 
-from thirdeye._compat import fsops, proc
 from thirdeye._compat import service as compat_service
-from thirdeye._compat.locking import LockMode, locked
 from thirdeye._compat.service import ServiceSpec, ServiceStatus
 from thirdeye.config import Config
 
@@ -24,35 +19,28 @@ PID_FILENAME = "copilot-watch.pid"
 LOG_FILENAME = "copilot-watch.log"
 
 
-def _service_ids(root: Path) -> tuple[str, str]:
-    default_home = (Path.home() / ".thirdeye").resolve()
-    resolved = Path(root).expanduser().resolve()
-    if resolved == default_home:
-        return SERVICE_BASE_NAME, SERVICE_BASE_LABEL
-    digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:8]
-    return f"{SERVICE_BASE_NAME}-{digest}", f"{SERVICE_BASE_LABEL}.{digest}"
+def _watcher(config: Config) -> compat_service.Watcher:
+    return compat_service.Watcher(
+        root=config.root,
+        base_name=SERVICE_BASE_NAME,
+        base_label=SERVICE_BASE_LABEL,
+        description="thirdeye Copilot (CLI & VS Code) background watcher",
+        lock_filename=LOCK_FILENAME,
+        pid_filename=PID_FILENAME,
+        log_filename=LOG_FILENAME,
+    )
 
 
 def copilot_watch_lock_path(config: Config) -> Path:
-    return config.root / "state" / LOCK_FILENAME
+    return _watcher(config).lock_path
 
 
 def copilot_watch_pid_path(config: Config) -> Path:
-    return config.root / "state" / PID_FILENAME
+    return _watcher(config).pid_path
 
 
 def copilot_watch_log_path(config: Config) -> Path:
-    return config.root / "logs" / LOG_FILENAME
-
-
-def _read_pid_file(path: Path) -> int | None:
-    if not path.is_file():
-        return None
-    try:
-        pid = int(fsops.read_text(path, encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return None
-    return pid if pid > 0 else None
+    return _watcher(config).log_path
 
 
 def build_copilot_watch_spec(
@@ -64,7 +52,6 @@ def build_copilot_watch_spec(
 ) -> ServiceSpec:
     """Build the OS-neutral :class:`ServiceSpec` for the Copilot background watcher."""
 
-    name, label = _service_ids(config.root)
     subargs: list[str] = [
         "copilot",
         "watch",
@@ -77,8 +64,7 @@ def build_copilot_watch_spec(
     if otel_file is not None:
         subargs.extend(["--otel-file", str(otel_file)])
 
-    argv = compat_service.resolve_thirdeye_argv(*subargs)
-    env = compat_service.build_service_env(config.root, argv[0])
+    env: dict[str, str] = {}
     if source_home is None:
         copilot_home = os.environ.get("COPILOT_HOME", "").strip()
         if copilot_home:
@@ -88,24 +74,7 @@ def build_copilot_watch_spec(
             val = os.environ.get(env_key, "").strip()
             if val:
                 env[env_key] = val
-    return ServiceSpec(
-        name=name,
-        label=label,
-        description="thirdeye Copilot (CLI & VS Code) background watcher",
-        argv=argv,
-        env=env,
-        log_path=copilot_watch_log_path(config),
-        state_dir=config.root / "state",
-    )
-
-
-def _augment_status_with_pid(config: Config, status: ServiceStatus) -> ServiceStatus:
-    if status.pid is not None:
-        return status
-    live_pid = _read_pid_file(copilot_watch_pid_path(config))
-    if live_pid is not None and proc.pid_alive(live_pid):
-        return replace(status, pid=live_pid, running=True)
-    return status
+    return _watcher(config).build_spec(*subargs, extra_env=env)
 
 
 def install_copilot_watch_service(
@@ -123,56 +92,24 @@ def install_copilot_watch_service(
         source_home=source_home,
         otel_file=otel_file,
     )
-    status = compat_service.install_service(spec)
-    return _augment_status_with_pid(config, status)
+    return _watcher(config).install(spec)
 
 
 def uninstall_copilot_watch_service(config: Config) -> None:
     """Stop and remove the Copilot background watcher service."""
 
-    spec = build_copilot_watch_spec(config)
-    compat_service.uninstall_service(spec)
-    pid_path = copilot_watch_pid_path(config)
-    pid = _read_pid_file(pid_path)
-    if pid is None or not proc.pid_alive(pid):
-        fsops.unlink(pid_path, missing_ok=True)
+    _watcher(config).uninstall(build_copilot_watch_spec(config))
 
 
 def copilot_watch_service_status(config: Config) -> ServiceStatus:
     """Return combined OS-service and PID-file status for the Copilot watcher."""
 
-    spec = build_copilot_watch_spec(config)
-    status = compat_service.service_status(spec)
-    return _augment_status_with_pid(config, status)
-
-
-def _write_pid_file(path: Path, pid: int) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(f"{pid}\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        fsops.replace(tmp_path, path)
-    except BaseException:
-        fsops.unlink(tmp_path, missing_ok=True)
-        raise
+    return _watcher(config).status(build_copilot_watch_spec(config))
 
 
 @contextlib.contextmanager
 def acquire_copilot_watch_lock(config: Config) -> Iterator[None]:
     """Ensure only one ``copilot watch --service`` runs per ``THIRDEYE_HOME``."""
 
-    lock_path = copilot_watch_lock_path(config)
-    pid_path = copilot_watch_pid_path(config)
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    my_pid = os.getpid()
-    with locked(lock_path, mode=LockMode.EXCLUSIVE, timeout=0.0):
-        _write_pid_file(pid_path, my_pid)
-        try:
-            yield
-        finally:
-            if _read_pid_file(pid_path) == my_pid:
-                fsops.unlink(pid_path, missing_ok=True)
+    with _watcher(config).instance_lock():
+        yield

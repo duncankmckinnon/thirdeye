@@ -10,9 +10,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
-import os
 import sys
-import tempfile
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -61,19 +59,8 @@ def _read_lease(path: Path) -> dict[str, Any] | None:
 
 
 def _write_lease(path: Path, value: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
-            json.dump(value, stream, separators=(",", ":"), sort_keys=True)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        fsops.replace(name, path)
-        fsops.sync_directory(path.parent)
-    except BaseException:
-        fsops.unlink(Path(name), missing_ok=True)
-        raise
+    text = json.dumps(value, separators=(",", ":"), sort_keys=True) + "\n"
+    fsops.atomic_write_text(path, text, prefix=f"{path.name}.", sync_dir=True)
 
 
 def _claim_lease(config: Config, paths: SourcePaths, native_id: str) -> str | None:

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -82,17 +80,8 @@ def sync_state_lock_path(thirdeye_root: Path) -> Path:
 
 
 def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(json.dumps(data, indent=2, sort_keys=False) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        fsops.replace(tmp_name, path)
-    except BaseException:
-        fsops.unlink(Path(tmp_name), missing_ok=True)
-        raise
+    text = json.dumps(data, indent=2, sort_keys=False) + "\n"
+    fsops.atomic_write_text(path, text, prefix=f"{path.name}.")
 
 
 def _read_json_dict(path: Path) -> dict[str, Any]:

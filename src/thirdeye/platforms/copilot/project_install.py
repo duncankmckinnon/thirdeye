@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -146,19 +145,6 @@ def _is_project_thirdeye_entry(entry: object) -> bool:
     return exe.endswith("thirdeye_hook.sh") or command_basename(exe) == HOOK_BIN_NAME
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(content)
-        fsops.replace(tmp, path)
-    except BaseException:
-        fsops.unlink(tmp, missing_ok=True)
-        raise
-
-
 def install_project_hooks(
     project_dir: Path,
     *,
@@ -203,12 +189,12 @@ def install_project_hooks(
     document["version"] = existing.get("version") or HOOK_CONFIG_VERSION
     document["hooks"] = hooks_section
 
-    _atomic_write_text(shim_path, _SHIM_SCRIPT)
+    fsops.atomic_write_text(shim_path, _SHIM_SCRIPT, fsync=False)
     try:
         os.chmod(shim_path, 0o755)
     except OSError:
         pass
-    _atomic_write_text(config_path, json.dumps(document, indent=2) + "\n")
+    fsops.atomic_write_text(config_path, json.dumps(document, indent=2) + "\n", fsync=False)
 
     workflow_written = False
     workflow_skipped_reason: str | None = None
@@ -220,7 +206,7 @@ def install_project_hooks(
                     "existing workflow not managed by thirdeye (pass --force to overwrite)"
                 )
         if workflow_skipped_reason is None:
-            _atomic_write_text(workflow_path, _WORKFLOW_YAML)
+            fsops.atomic_write_text(workflow_path, _WORKFLOW_YAML, fsync=False)
             workflow_written = True
 
     return {
@@ -258,7 +244,7 @@ def uninstall_project_hooks(project_dir: Path) -> dict[str, Any]:
                     cleaned_hooks[event] = kept
             if cleaned_hooks:
                 doc["hooks"] = cleaned_hooks
-                _atomic_write_text(config_path, json.dumps(doc, indent=2) + "\n")
+                fsops.atomic_write_text(config_path, json.dumps(doc, indent=2) + "\n", fsync=False)
             else:
                 fsops.unlink(config_path, missing_ok=True)
                 removed_files.append(str(config_path))

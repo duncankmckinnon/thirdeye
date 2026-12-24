@@ -11,7 +11,6 @@ import math
 import os
 import re
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -772,20 +771,10 @@ def _read_admin_state_unlocked(session_dir_: Path) -> dict[str, Any]:
 
 
 def _write_admin_state_unlocked(session_dir_: Path, state: dict[str, Any]) -> None:
-    session_dir_.mkdir(parents=True, exist_ok=True)
-    target = _state_path(session_dir_)
-    fd, tmp_name = tempfile.mkstemp(dir=session_dir_, prefix=f"{_STATE_FILENAME}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump(state, handle, separators=(",", ":"))
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        fsops.replace(tmp_name, target)
-        fsops.sync_directory(session_dir_)
-    except BaseException:
-        fsops.unlink(Path(tmp_name), missing_ok=True)
-        raise
+    text = json.dumps(state, separators=(",", ":")) + "\n"
+    fsops.atomic_write_text(
+        _state_path(session_dir_), text, prefix=f"{_STATE_FILENAME}.", sync_dir=True
+    )
 
 
 def _mid_run_debounce_s(debounce_s: float | None) -> float:
