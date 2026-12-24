@@ -40,10 +40,13 @@ def remote_session(env: Mapping[str, str] | None = None) -> dict[str, str]:
 
 
 def should_skip_project_hook(
-    env: Mapping[str, str] | None = None, *, user_settings: Path | None = None
+    script: str, env: Mapping[str, str] | None = None, *, user_settings: Path | None = None
 ) -> bool:
-    """True for a repo-scoped hook on a machine whose user-level hooks already capture."""
+    """True for a repo-scoped hook whose user-level counterpart runs on this machine.
+
+    Decided per script, since a user-level install may predate some hook events.
+    """
     env = os.environ if env is None else env
     if env.get(PROJECT_ENV) != "1" or is_cloud(env):
         return False
-    return ClaudePlatform(user_settings).is_installed()
+    return script in ClaudePlatform(user_settings).installed_scripts()

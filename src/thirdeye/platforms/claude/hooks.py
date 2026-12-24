@@ -22,6 +22,7 @@ from thirdeye.platforms.claude.cloud import (
     remote_session,
     should_skip_project_hook,
 )
+from thirdeye.platforms.claude.constants import HOOK_EVENTS
 from thirdeye.platforms.provenance import foreign_payload_reason
 from thirdeye.reader import SessionReader
 from thirdeye.span_ids import turn_span_id
@@ -134,28 +135,31 @@ def _log_hook_invocation(t: str, payload: dict) -> None:
         pass
 
 
-def _project_guarded(hook: Callable[[], None]) -> Callable[[], None]:
-    """Stand a repo-scoped hook down when user-level hooks already capture."""
+def _project_guarded(script: str) -> Callable[[Callable[[], None]], Callable[[], None]]:
+    """Stand a repo-scoped hook down when the user-level ``script`` already captures."""
 
-    @functools.wraps(hook)
-    def guarded() -> None:
-        try:
-            skip = should_skip_project_hook()
-        except Exception as exc:
-            skip = False
-            with contextlib.suppress(Exception):
-                log_capture_error(
-                    thirdeye_home=Config.load().root,
-                    phase="project_hook_guard",
-                    platform=_PLATFORM,
-                    message=f"{type(exc).__name__}: {exc}",
-                )
-        if skip:
-            _read_stdin()  # drain, so the harness can finish writing the payload
-            return
-        hook()
+    def decorate(hook: Callable[[], None]) -> Callable[[], None]:
+        @functools.wraps(hook)
+        def guarded() -> None:
+            try:
+                skip = should_skip_project_hook(script)
+            except Exception as exc:
+                skip = False
+                with contextlib.suppress(Exception):
+                    log_capture_error(
+                        thirdeye_home=Config.load().root,
+                        phase="project_hook_guard",
+                        platform=_PLATFORM,
+                        message=f"{type(exc).__name__}: {exc}",
+                    )
+            if skip:
+                _read_stdin()  # drain, so the harness can finish writing the payload
+                return
+            hook()
 
-    return guarded
+        return guarded
+
+    return decorate
 
 
 def _emit(t: str, payload: dict, *, extra: dict[str, Any] | None = None) -> int | None:
@@ -547,7 +551,7 @@ def _ship_if_cloud(
         _log_cloud_failure(config, "claude_cloud_ship", session_id, error=exc)
 
 
-@_project_guarded
+@_project_guarded(HOOK_EVENTS["SessionStart"])
 def session_start() -> None:
     payload = _read_stdin()
     sid = payload.get("session_id")
@@ -577,7 +581,7 @@ def session_start() -> None:
         tagstore.add(seq, tag, source="auto")
 
 
-@_project_guarded
+@_project_guarded(HOOK_EVENTS["UserPromptSubmit"])
 def user_prompt_submit() -> None:
     payload = _read_stdin()
     if _reject_foreign_payload(payload):
@@ -648,12 +652,12 @@ def user_prompt_submit() -> None:
         pass
 
 
-@_project_guarded
+@_project_guarded(HOOK_EVENTS["PreToolUse"])
 def pre_tool_use() -> None:
     _emit("tool_call", _read_stdin())
 
 
-@_project_guarded
+@_project_guarded(HOOK_EVENTS["PostToolUse"])
 def post_tool_use() -> None:
     payload = _read_stdin()
     # Guarded here as well as inside _emit: _emit returns None both for a
@@ -680,7 +684,7 @@ def post_tool_use() -> None:
         pass
 
 
-@_project_guarded
+@_project_guarded(HOOK_EVENTS["Stop"])
 def stop() -> None:
     from thirdeye.otel_export import export_turn
     from thirdeye.platforms.claude.tracing import build_turn
@@ -739,7 +743,7 @@ def stop() -> None:
         _ship_if_cloud(config, sd, sid)
 
 
-@_project_guarded
+@_project_guarded(HOOK_EVENTS["SubagentStop"])
 def subagent_stop() -> None:
     # SubagentStop keeps its historical "subagent_message" type on purpose:
     # renaming it would orphan the 966 sessions already recorded under it.
@@ -792,7 +796,7 @@ def subagent_stop() -> None:
     _ship_if_cloud(config, sd, sid)
 
 
-@_project_guarded
+@_project_guarded(HOOK_EVENTS["StopFailure"])
 def stop_failure() -> None:
     # Deliberately bypasses `_emit`'s generic catch-all: that always exports
     # as "interrupted", but a StopFailure is a distinct terminal state and
@@ -845,17 +849,17 @@ def stop_failure() -> None:
     _ship_if_cloud(config, sd, sid)
 
 
-@_project_guarded
+@_project_guarded(HOOK_EVENTS["Notification"])
 def notification() -> None:
     _emit("notification", _read_stdin())
 
 
-@_project_guarded
+@_project_guarded(HOOK_EVENTS["PermissionRequest"])
 def permission_request() -> None:
     _emit("permission_request", _read_stdin())
 
 
-@_project_guarded
+@_project_guarded(HOOK_EVENTS["SessionEnd"])
 def session_end() -> None:
     payload = _read_stdin()
     seq = _emit("session_end", payload)
@@ -875,7 +879,7 @@ def session_end() -> None:
         )
 
 
-@_project_guarded
+@_project_guarded(HOOK_EVENTS["PostToolUseFailure"])
 def post_tool_use_failure() -> None:
     # Emits "tool_result", not "error", on purpose: web/routes/sessions.py pairs
     # each "tool_call" with a "tool_result", so a distinct type would leave failed
@@ -883,26 +887,26 @@ def post_tool_use_failure() -> None:
     _emit("tool_result", _read_stdin())
 
 
-@_project_guarded
+@_project_guarded(HOOK_EVENTS["SubagentStart"])
 def subagent_start() -> None:
     _emit("subagent_start", _read_stdin())
 
 
-@_project_guarded
+@_project_guarded(HOOK_EVENTS["UserPromptExpansion"])
 def user_prompt_expansion() -> None:
     _emit("user_prompt_expansion", _read_stdin())
 
 
-@_project_guarded
+@_project_guarded(HOOK_EVENTS["PreCompact"])
 def pre_compact() -> None:
     _emit("compact_start", _read_stdin())
 
 
-@_project_guarded
+@_project_guarded(HOOK_EVENTS["PostCompact"])
 def post_compact() -> None:
     _emit("compact_end", _read_stdin())
 
 
-@_project_guarded
+@_project_guarded(HOOK_EVENTS["PermissionDenied"])
 def permission_denied() -> None:
     _emit("permission_denied", _read_stdin())

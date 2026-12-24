@@ -1561,18 +1561,49 @@ def test_project_hook_skipped_when_user_hooks_installed(
     monkeypatch, env: Path, script: str
 ) -> None:
     monkeypatch.setenv("THIRDEYE_CLAUDE_PROJECT", "1")
-    monkeypatch.setattr(hooks, "should_skip_project_hook", lambda: True)
+    asked: list[str] = []
+    monkeypatch.setattr(hooks, "should_skip_project_hook", lambda name: asked.append(name) or True)
     _stdin(monkeypatch, {"session_id": "skipped", "cwd": "/p", "prompt": "hi"})
     hook = getattr(hooks, script.removeprefix("thirdeye-claude-").replace("-", "_"))
 
     hook()
 
+    assert asked == [script]
     assert not session_dir(env, "claude", "skipped").exists()
     assert sys.stdin.read() == ""  # payload was drained
 
 
+def test_partial_user_install_skips_only_its_own_hooks(
+    monkeypatch, env: Path, tmp_path: Path
+) -> None:
+    settings = tmp_path / "user-settings.json"
+    monkeypatch.setattr("thirdeye.platforms.claude.install.SETTINGS_FILE", settings)
+    installed = {"Stop", "SessionStart"}
+    settings.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    event: [
+                        {"hooks": [{"type": "command", "command": f"/bin/{HOOK_EVENTS[event]}"}]}
+                    ]
+                    for event in installed
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("THIRDEYE_CLAUDE_PROJECT", "1")
+
+    for event, script in HOOK_EVENTS.items():
+        _stdin(monkeypatch, {"session_id": event, "cwd": "/p"})
+        getattr(hooks, script.removeprefix("thirdeye-claude-").replace("-", "_"))()
+
+    ran = {event for event in HOOK_EVENTS if session_dir(env, "claude", event).exists()}
+    assert ran == set(HOOK_EVENTS) - installed
+
+
 def test_project_hook_runs_when_guard_check_raises(monkeypatch, env: Path) -> None:
-    def broken() -> bool:
+    def broken(script: str) -> bool:
         raise RuntimeError("boom")
 
     monkeypatch.setattr(hooks, "should_skip_project_hook", broken)
