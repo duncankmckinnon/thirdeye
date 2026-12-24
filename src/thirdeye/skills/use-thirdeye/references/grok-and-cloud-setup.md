@@ -271,9 +271,11 @@ local store.
 thirdeye claude cloud init --dir /path/to/repo   # --dir defaults to the current directory
 ```
 
-Commit `.claude/settings.json` and `.claude/hooks/thirdeye_hook.sh`. Existing
-settings and hooks are kept. The hook script installs `thrdi` in the cloud VM
-at session start when it is not already there.
+Run it at the top of the repository. Commit `.claude/settings.json`,
+`.claude/hooks/thirdeye_hook.sh`, and `.claude/hooks/.gitattributes`, which
+keeps the script's line endings the same on every machine. Existing settings
+and hooks are kept. The hook script installs `thrdi` in the cloud VM at session
+start when it is not already there.
 
 **2. Configure the Claude Code cloud environment:**
 
@@ -287,7 +289,7 @@ at session start when it is not already there.
 | `THIRDEYE_CLOUD_OWNER` | No | Your name, for a shared Logfire project. |
 
 Anyone who can use the environment can read its variables, so use a write-only
-token.
+token. Self-hosted Logfire is not supported for cloud capture.
 
 **3. Start the watcher on your machine**, with a read token for the same Logfire
 project:
@@ -298,9 +300,11 @@ thirdeye claude cloud enable --owner NAME        # only sessions from this THIRD
 ```
 
 The token is saved as `logfire.read_token` in `<thirdeye_home>/config.yaml`, and
-the watcher runs as an OS background service. It pulls every 30 seconds
-(`--interval` changes this) and logs to
-`<thirdeye_home>/logs/claude-cloud-watch.log`.
+the watcher runs as an OS background service. It pulls every 30 seconds;
+`--interval` changes this, with a minimum of 5.
+
+`--owner` is saved as well, so `sync`, `watch`, and `status` use the same filter.
+Running `enable` again without `--owner` clears it.
 
 ### What arrives locally
 
@@ -314,8 +318,8 @@ local sessions.
 Only single-repo cloud sessions read a repository's hooks.
 
 The same hooks also run for local sessions in the repository. When user-level
-hooks (`thirdeye add --claude`) are installed, the repository hooks stand down,
-so each session is recorded once.
+hooks (`thirdeye add --claude`) are installed, the matching repository hooks
+stand down, so each event is recorded once.
 
 ### Commands
 
@@ -323,12 +327,14 @@ so each session is recorded once.
 thirdeye claude cloud status            # hooks, read token, watcher, sync state (--json)
 thirdeye claude cloud sync              # pull once
 thirdeye claude cloud sync --since 7d   # re-read from 7 days ago (also 12h, 30m)
+thirdeye claude cloud sync --all-owners # pull every session, ignoring the saved owner
 thirdeye claude cloud watch             # pull on an interval in the foreground
 thirdeye claude cloud disable           # stop the watcher (--clear-token removes the token)
 thirdeye claude cloud remove            # remove the hooks from the repository
 ```
 
-`sync` and `watch` also accept `--owner NAME`.
+`sync` and `watch` accept `--owner NAME` or `--all-owners`. With neither, they
+use the owner saved by `enable`, or pull every session if there is none.
 
 ### Troubleshooting
 
@@ -337,22 +343,30 @@ A cloud session does not appear locally:
 - Run `thirdeye claude cloud status` in the repository. It reports whether the
   hooks are installed, whether a read token is present, whether the watcher is
   running, and the last sync error.
-- Confirm that `.claude/settings.json` and `.claude/hooks/thirdeye_hook.sh` are
-  committed on the branch the cloud session uses. If git ignores `.claude/`,
-  add them with `git add -f`.
+- Confirm that `.claude/settings.json`, `.claude/hooks/thirdeye_hook.sh`, and
+  `.claude/hooks/.gitattributes` are at the top of the repository and committed
+  on the branch the cloud session uses. If git ignores `.claude/`, add them with
+  `git add -f`.
 - Confirm that the session has a single repository, the environment allows the
   Logfire host, and `THIRDEYE_LOGFIRE_TOKEN` is set there.
 - Confirm that the write and read tokens belong to the same Logfire project.
-- If the watcher uses `--owner`, confirm that `THIRDEYE_CLOUD_OWNER` matches it.
+- If `status` shows an owner filter, confirm that `THIRDEYE_CLOUD_OWNER` matches
+  it.
 - Run `thirdeye claude cloud sync --since 7d` to pull again. The first pass
-  reaches back 7 days; use a longer `--since` for older sessions.
-- Check `<thirdeye_home>/logs/usage-errors.jsonl` for `claude_cloud_sync` or
-  `claude_cloud_watch` entries.
+  reaches back 7 days; use a longer `--since` for older sessions. The saved
+  owner applies here too. Add `--all-owners` only to pull everyone's sessions
+  from a shared Logfire project into your local store.
+- Check `<thirdeye_home>/logs/usage-errors.jsonl`. Failed passes are recorded
+  there as `claude_cloud_watch`, at most once an hour while the failure stays the
+  same, and sessions that could not be replayed as `claude_cloud_sync`.
+- A `claude_cloud_fetch_version` entry there means that the VM runs a newer
+  thirdeye. Upgrade yours, then run `sync` with a `--since` that covers the
+  missing sessions.
 
 Other cases:
 
 - `status` reports `watcher : not installed`: run `thirdeye claude cloud enable`.
-- `synced up to : never` with an `--owner` watcher: that line covers unfiltered
-  syncs only. Use `last sync` and `last error`.
+- `synced up to` covers passes with the owner filter that `status` shows. Each
+  filter keeps its own position.
 - A `cloud_gap` event marks a range of records that had not arrived after 10
   minutes; the replay continued past it.

@@ -31,14 +31,15 @@ uv run ruff check .
   durable local session store. Preserve the append-only event model.
 - `src/thirdeye/platforms/` contains harness-specific adapters:
   `claude/`, `codex/`, `cursor/`, `copilot/`, `antigravity/`, `grok/`,
-  `opencode/`, and `pi/`. `claude/` also holds cloud
-  session capture: project hooks (`project_install.py`), shipping raw events
-  from the VM (`cloud_ship.py`), replay into the local store (`cloud_sync.py`),
-  and the watcher service (`cloud_service.py`). Adapters translate their
+  `opencode/`, and `pi/`. Adapters translate their
   hook, transcript, or local-state inputs into the shared event/turn model;
   do not leak platform-specific parsing into core modules. Adapters for
   harnesses that keep whole sessions on disk (OpenCode, Pi) read them into
   `platforms/snapshot.py` and share `snapshot_store.py` for storing them.
+  `claude/` also holds cloud session capture: project hooks
+  (`project_install.py`), shipping raw events from the VM (`cloud_ship.py`),
+  replay into the local store (`cloud_sync.py`), and the watcher service
+  (`cloud_service.py`).
 - `src/thirdeye/tracing/model.py` is the generic, JSON-serializable turn
   envelope. Platform adapters build it; core export consumes it.
 - `otel_export.py` and `otel_worker.py` turn completed turns into OpenTelemetry
