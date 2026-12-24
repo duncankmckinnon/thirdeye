@@ -13,13 +13,16 @@ import pytest
 
 from thirdeye._compat.locking import LockMode, LockTimeout, locked_fd
 from thirdeye.config import Config
-from thirdeye.paths import session_dir, tags_path
+from thirdeye.meta import read_meta
+from thirdeye.paths import meta_path, session_dir, tags_path
 from thirdeye.platforms.claude import hooks
+from thirdeye.platforms.claude.constants import HOOK_EVENTS
 from thirdeye.platforms.codex import interrupt_marker
 from thirdeye.platforms.provenance import foreign_payload_reason
 from thirdeye.reader import SessionReader
 from thirdeye.span_ids import turn_span_id
 from thirdeye.store import Store
+from thirdeye.tags import TagStore
 from thirdeye.usage.store import UsageStore
 
 
@@ -1547,3 +1550,59 @@ class TestPayloadPreservation:
         hooks.notification()
         events = list(Store(Config.load()).reader("s1").iter_events())
         assert events[0]["data"]["text"] == "hello world"
+
+
+# -- cloud sessions and the project-hook guard ----------------------------------
+
+
+@pytest.mark.parametrize("script", sorted(HOOK_EVENTS.values()))
+def test_project_hook_skipped_when_user_hooks_installed(
+    monkeypatch, env: Path, script: str
+) -> None:
+    monkeypatch.setenv("THIRDEYE_CLAUDE_PROJECT", "1")
+    monkeypatch.setattr(hooks, "should_skip_project_hook", lambda: True)
+    _stdin(monkeypatch, {"session_id": "skipped", "cwd": "/p", "prompt": "hi"})
+    hook = getattr(hooks, script.removeprefix("thirdeye-claude-").replace("-", "_"))
+
+    hook()
+
+    assert not session_dir(env, "claude", "skipped").exists()
+    assert sys.stdin.read() == ""  # payload was drained
+
+
+def test_project_hook_runs_when_guard_check_raises(monkeypatch, env: Path) -> None:
+    def broken() -> bool:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(hooks, "should_skip_project_hook", broken)
+    _stdin(monkeypatch, {"session_id": "guard-error", "cwd": "/p"})
+
+    hooks.session_start()
+
+    events = list(Store(Config.load()).reader("guard-error").iter_events())
+    assert [e["t"] for e in events] == ["session_start"]
+
+
+def test_cloud_session_start_tags_and_records_remote(monkeypatch, env: Path) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_abc")
+    _stdin(monkeypatch, {"session_id": "cloud-session", "cwd": "/p"})
+
+    hooks.session_start()
+
+    sd = session_dir(env, "claude", "cloud-session")
+    assert "cloud" in TagStore(sd).unique_tags()
+    extra = read_meta(meta_path(sd)).extra
+    assert extra["remote_session_id"] == "cse_abc"
+    assert extra["remote_url"] == "https://claude.ai/code/session_abc"
+
+
+def test_local_session_start_has_no_cloud_tag_or_remote(monkeypatch, env: Path) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_abc")
+    _stdin(monkeypatch, {"session_id": "local-session", "cwd": "/p"})
+
+    hooks.session_start()
+
+    sd = session_dir(env, "claude", "local-session")
+    assert "cloud" not in TagStore(sd).unique_tags()
+    assert read_meta(meta_path(sd)).extra == {}

@@ -1,0 +1,49 @@
+"""Recognise Claude Code cloud sessions and decide when repo hooks stand down.
+
+A repository can carry its own thirdeye hooks so cloud sessions are captured.
+On a developer's machine those would fire alongside the user-level hooks, so
+they skip themselves there.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from pathlib import Path
+
+from thirdeye.platforms.claude.install import ClaudePlatform
+
+REMOTE_ENV = "CLAUDE_CODE_REMOTE"
+REMOTE_SESSION_ENV = "CLAUDE_CODE_REMOTE_SESSION_ID"
+PROJECT_ENV = "THIRDEYE_CLAUDE_PROJECT"
+OWNER_ENV = "THIRDEYE_CLOUD_OWNER"
+CLOUD_TAG = "cloud"
+
+_TRUTHY = frozenset({"1", "true", "yes"})
+
+
+def is_cloud(env: Mapping[str, str] | None = None) -> bool:
+    env = os.environ if env is None else env
+    return env.get(REMOTE_ENV, "").lower() in _TRUTHY
+
+
+def remote_session(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The cloud session's id and web URL, or ``{}`` when there is no id."""
+    env = os.environ if env is None else env
+    session_id = env.get(REMOTE_SESSION_ENV)
+    if not session_id:
+        return {}
+    web_id = session_id
+    if web_id.startswith("cse_"):
+        web_id = "session_" + web_id.removeprefix("cse_")
+    return {"remote_session_id": session_id, "remote_url": f"https://claude.ai/code/{web_id}"}
+
+
+def should_skip_project_hook(
+    env: Mapping[str, str] | None = None, *, user_settings: Path | None = None
+) -> bool:
+    """True for a repo-scoped hook on a machine whose user-level hooks already capture."""
+    env = os.environ if env is None else env
+    if env.get(PROJECT_ENV) != "1" or is_cloud(env):
+        return False
+    return ClaudePlatform(user_settings).is_installed()

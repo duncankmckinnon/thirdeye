@@ -1,20 +1,27 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import io
 import json
 import os
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import Any, TypedDict, cast
 
 from thirdeye._compat.locking import LockMode, locked
 from thirdeye.config import Config
 from thirdeye.env_capture import capture_env, env_to_tag
 from thirdeye.meta import read_meta, write_meta
 from thirdeye.paths import meta_path, session_dir
+from thirdeye.platforms.claude.cloud import (
+    CLOUD_TAG,
+    is_cloud,
+    remote_session,
+    should_skip_project_hook,
+)
 from thirdeye.platforms.provenance import foreign_payload_reason
 from thirdeye.reader import SessionReader
 from thirdeye.span_ids import turn_span_id
@@ -127,7 +134,31 @@ def _log_hook_invocation(t: str, payload: dict) -> None:
         pass
 
 
-def _emit(t: str, payload: dict) -> int | None:
+def _project_guarded(hook: Callable[[], None]) -> Callable[[], None]:
+    """Stand a repo-scoped hook down when user-level hooks already capture."""
+
+    @functools.wraps(hook)
+    def guarded() -> None:
+        try:
+            skip = should_skip_project_hook()
+        except Exception as exc:
+            skip = False
+            with contextlib.suppress(Exception):
+                log_capture_error(
+                    thirdeye_home=Config.load().root,
+                    phase="project_hook_guard",
+                    platform=_PLATFORM,
+                    message=f"{type(exc).__name__}: {exc}",
+                )
+        if skip:
+            _read_stdin()  # drain, so the harness can finish writing the payload
+            return
+        hook()
+
+    return guarded
+
+
+def _emit(t: str, payload: dict, *, extra: dict[str, Any] | None = None) -> int | None:
     # Deliberately ahead of the breadcrumb: rejected payloads must leave no
     # hook_invoked trace, only the foreign_payload warning.
     if _reject_foreign_payload(payload):
@@ -144,6 +175,7 @@ def _emit(t: str, payload: dict) -> int | None:
         cwd=cwd,
         t=t,
         data=_strip_payload(payload),
+        extra=extra,
     )
     if seq is not None:
         _close_stale_turn_if_open(config, sid, cwd, seq, payload.get("prompt_id"))
@@ -458,18 +490,29 @@ def _close_stale_turn_if_open(
         pass
 
 
+@_project_guarded
 def session_start() -> None:
     payload = _read_stdin()
     sid = payload.get("session_id")
-    seq = _emit("session_start", payload)
+    cloud = is_cloud()
+    seq = _emit("session_start", payload, extra=remote_session() if cloud else None)
     if seq is None:
         return
     config = Config.load()
-    captured = capture_env(config.capture_env_patterns)
-    if not captured:
-        return
     sd = session_dir(config.root, _PLATFORM, sid)
     tagstore = TagStore(sd)
+    if cloud:
+        try:
+            tagstore.add(seq, CLOUD_TAG, source="auto")
+        except Exception as exc:
+            log_capture_error(
+                thirdeye_home=config.root,
+                phase="cloud_tag",
+                platform=_PLATFORM,
+                session_id=str(sid),
+                message=f"{type(exc).__name__}: {exc}",
+            )
+    captured = capture_env(config.capture_env_patterns)
     for name, value in captured.items():
         tag = env_to_tag(name, value)
         if tag is None:
@@ -477,6 +520,7 @@ def session_start() -> None:
         tagstore.add(seq, tag, source="auto")
 
 
+@_project_guarded
 def user_prompt_submit() -> None:
     payload = _read_stdin()
     if _reject_foreign_payload(payload):
@@ -547,10 +591,12 @@ def user_prompt_submit() -> None:
         pass
 
 
+@_project_guarded
 def pre_tool_use() -> None:
     _emit("tool_call", _read_stdin())
 
 
+@_project_guarded
 def post_tool_use() -> None:
     payload = _read_stdin()
     # Guarded here as well as inside _emit: _emit returns None both for a
@@ -577,6 +623,7 @@ def post_tool_use() -> None:
         pass
 
 
+@_project_guarded
 def stop() -> None:
     from thirdeye.otel_export import export_turn
     from thirdeye.platforms.claude.tracing import build_turn
@@ -634,6 +681,7 @@ def stop() -> None:
             _delete_open_turn(sd, expected_turn_seq=expected_turn_seq)
 
 
+@_project_guarded
 def subagent_stop() -> None:
     # SubagentStop keeps its historical "subagent_message" type on purpose:
     # renaming it would orphan the 966 sessions already recorded under it.
@@ -686,6 +734,7 @@ def subagent_stop() -> None:
         pass
 
 
+@_project_guarded
 def stop_failure() -> None:
     # Deliberately bypasses `_emit`'s generic catch-all: that always exports
     # as "interrupted", but a StopFailure is a distinct terminal state and
@@ -737,14 +786,17 @@ def stop_failure() -> None:
             _delete_open_turn(sd, expected_turn_seq=expected_turn_seq)
 
 
+@_project_guarded
 def notification() -> None:
     _emit("notification", _read_stdin())
 
 
+@_project_guarded
 def permission_request() -> None:
     _emit("permission_request", _read_stdin())
 
 
+@_project_guarded
 def session_end() -> None:
     payload = _read_stdin()
     seq = _emit("session_end", payload)
@@ -756,6 +808,7 @@ def session_end() -> None:
         Store(Config.load()).close_session(sid, platform=_PLATFORM)
 
 
+@_project_guarded
 def post_tool_use_failure() -> None:
     # Emits "tool_result", not "error", on purpose: web/routes/sessions.py pairs
     # each "tool_call" with a "tool_result", so a distinct type would leave failed
@@ -763,21 +816,26 @@ def post_tool_use_failure() -> None:
     _emit("tool_result", _read_stdin())
 
 
+@_project_guarded
 def subagent_start() -> None:
     _emit("subagent_start", _read_stdin())
 
 
+@_project_guarded
 def user_prompt_expansion() -> None:
     _emit("user_prompt_expansion", _read_stdin())
 
 
+@_project_guarded
 def pre_compact() -> None:
     _emit("compact_start", _read_stdin())
 
 
+@_project_guarded
 def post_compact() -> None:
     _emit("compact_end", _read_stdin())
 
 
+@_project_guarded
 def permission_denied() -> None:
     _emit("permission_denied", _read_stdin())

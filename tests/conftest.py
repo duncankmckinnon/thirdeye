@@ -34,6 +34,8 @@ def _never_touch_real_platform_configs(tmp_path: Path, monkeypatch: pytest.Monke
         monkeypatch.delenv(key)
     for key in [key for key in os.environ if key.startswith("COPILOT_OTEL_")]:
         monkeypatch.delenv(key)
+    monkeypatch.delenv("CLAUDE_CODE_REMOTE", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_REMOTE_SESSION_ID", raising=False)
     monkeypatch.delenv("COPILOT_HOME", raising=False)
     monkeypatch.delenv("COPILOT_CLOUD", raising=False)
     monkeypatch.delenv("COPILOT_TRACE_HOSTING", raising=False)
