@@ -4,9 +4,13 @@ import json
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
+import requests
+from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
+    ExportLogsServiceRequest,
+    ExportLogsServiceResponse,
+)
 
-from thirdeye import otel_export
-from thirdeye.config import LOGFIRE, Config, LogfireSettings
+from thirdeye.config import Config, LogfireSettings
 from thirdeye.platforms.claude import cloud_records
 from thirdeye.platforms.claude.cloud_records import (
     CHUNK_CHARS,
@@ -16,14 +20,6 @@ from thirdeye.platforms.claude.cloud_records import (
     join_records,
     split_record,
 )
-
-
-@pytest.fixture(autouse=True)
-def _fresh_export_state(monkeypatch):
-    """`_get_instance` caches per process; other tests may have filled it."""
-    monkeypatch.setattr(
-        otel_export, "_state", {"attempted": False, "instance": None, "id_generator": None}
-    )
 
 
 def _one(**overrides):
@@ -84,60 +80,177 @@ def test_logfire_fetch_without_read_token_raises(tmp_path, monkeypatch):
         LogfireTransport(Config.load()).fetch(after=datetime.now(UTC))
 
 
-def test_logfire_send_without_instance_raises(tmp_path, monkeypatch):
-    monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))  # Logfire disabled -> no instance
-    with pytest.raises(RuntimeError):
-        LogfireTransport(Config.load()).send(
-            split_record(kind="meta", session_id="s", source="src", seq=0, payload={})
+def _response(status=200, content=b"", content_type="application/x-protobuf"):
+    response = requests.Response()
+    response.status_code = status
+    response.headers["Content-Type"] = content_type
+    response._content = content
+    return response
+
+
+def _fake_http(monkeypatch, *outcomes):
+    """Replace the HTTP layer. Each post takes the next outcome, then succeeds."""
+    posts = []
+    queued = list(outcomes)
+
+    def post(session, url, *, data, headers, timeout, allow_redirects):
+        posts.append(
+            {
+                "url": url,
+                "headers": headers,
+                "timeout": timeout,
+                "allow_redirects": allow_redirects,
+                "request": ExportLogsServiceRequest.FromString(data),
+            }
         )
+        outcome = queued.pop(0) if queued else _response()
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(requests.Session, "post", post)
+    return posts
 
 
-class _FakeInstance:
-    def __init__(self, flushed=True):
-        self.flushed = flushed
-        self.logged = []
-        self.timeouts = []
-
-    def info(self, message, **attributes):
-        self.logged.append((message, attributes))
-
-    def force_flush(self, timeout_millis):
-        self.timeouts.append(timeout_millis)
-        return self.flushed
+def _sending_transport(tmp_path, *, token="write-token", enabled=True, **kwargs):
+    settings = LogfireSettings(enabled=enabled, token=token)
+    return LogfireTransport(Config(root=tmp_path, logfire=settings), **kwargs)
 
 
-def _use_instance(monkeypatch, instance):
-    asked = []
-
-    def get_instance(config, platform):
-        asked.append((otel_export._destination.get(), platform))
-        return instance
-
-    monkeypatch.setattr(otel_export, "_get_instance", get_instance)
-    return asked
+def _log_records(post):
+    [resource_logs] = post["request"].resource_logs
+    [scope_logs] = resource_logs.scope_logs
+    return scope_logs.log_records
 
 
-def test_logfire_send_logs_each_record_then_flushes_once(tmp_path, monkeypatch):
-    instance = _FakeInstance()
-    asked = _use_instance(monkeypatch, instance)
+def _value(any_value):
+    return getattr(any_value, any_value.WhichOneof("value"))
+
+
+def _attributes(key_values):
+    return {item.key: _value(item.value) for item in key_values}
+
+
+def _records(count, payload=None):
+    return [_one(seq=seq, payload={} if payload is None else payload) for seq in range(count)]
+
+
+def test_logfire_send_posts_otlp_logs(tmp_path, monkeypatch):
+    posts = _fake_http(monkeypatch)
     records = split_record(
-        kind="event", session_id="s", source="src", seq=0, payload={"text": "x" * 150_000}
+        kind="event",
+        session_id="s",
+        source="src",
+        seq=4,
+        payload={"text": "é" * 90_000},
+        t="tool_call",
+        owner="dm",
     )
-    token = otel_export._destination.set("otel:other")
-    try:
-        LogfireTransport(Config(root=tmp_path), timeout_s=1.5).send(records)
-        assert otel_export._destination.get() == "otel:other"
-    finally:
-        otel_export._destination.reset(token)
-    assert asked == [(LOGFIRE, "claude")]
-    assert instance.logged == [("thirdeye raw", r.attributes()) for r in records]
-    assert instance.timeouts == [1500]
+    before = datetime.now(UTC).timestamp()
+
+    _sending_transport(tmp_path, base_url="http://logfire.test/", timeout_s=2.0).send(records)
+
+    [post] = posts
+    assert post["url"] == "http://logfire.test/v1/logs"
+    assert post["headers"]["Authorization"] == "write-token"
+    assert post["headers"]["Content-Type"] == "application/x-protobuf"
+    assert post["allow_redirects"] is False
+    assert 0 < post["timeout"] <= 2.0
+    resource = post["request"].resource_logs[0].resource
+    assert _attributes(resource.attributes) == {"service.name": "claude"}
+    logs = _log_records(post)
+    assert [_attributes(log.attributes) for log in logs] == [r.attributes() for r in records]
+    for log in logs:
+        assert log.body.string_value == "thirdeye raw"
+        assert (log.severity_number, log.severity_text) == (9, "info")
+        assert before - 1 <= log.time_unix_nano / 1e9 <= datetime.now(UTC).timestamp() + 1
 
 
-def test_logfire_send_raises_when_flush_fails(tmp_path, monkeypatch):
-    _use_instance(monkeypatch, _FakeInstance(flushed=False))
-    with pytest.raises(RuntimeError, match="flush"):
-        LogfireTransport(Config(root=tmp_path)).send([_one()])
+@pytest.mark.parametrize(
+    ("token", "url"),
+    [
+        ("pylf_v1_us_abc", "https://logfire-us.pydantic.dev/v1/logs"),
+        ("pylf_v1_eu_abc", "https://logfire-eu.pydantic.dev/v1/logs"),
+    ],
+)
+def test_logfire_send_uses_the_region_of_the_token(tmp_path, monkeypatch, token, url):
+    # Endpoints named in the agent's shell describe someone else's telemetry.
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://project.test")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://project.test/v1/logs")
+    posts = _fake_http(monkeypatch)
+    _sending_transport(tmp_path, token=token).send([_one()])
+    assert [post["url"] for post in posts] == [url]
+
+
+def test_logfire_send_batches_in_order(tmp_path, monkeypatch):
+    posts = _fake_http(monkeypatch)
+    _sending_transport(tmp_path).send(_records(450))
+    assert [len(_log_records(post)) for post in posts] == [200, 200, 50]
+    seqs = [
+        _attributes(log.attributes)["thirdeye.raw.seq"]
+        for post in posts
+        for log in _log_records(post)
+    ]
+    assert seqs == list(range(450))
+
+
+def test_logfire_send_limits_the_body_size_of_a_batch(tmp_path, monkeypatch):
+    posts = _fake_http(monkeypatch)
+    # Each body is just under 120,000 bytes, so 33 fit in 4,000,000.
+    _sending_transport(tmp_path).send(_records(70, payload="é" * 59_998))
+    assert [len(_log_records(post)) for post in posts] == [33, 33, 4]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "match"),
+    [
+        (_response(500, b"boom", "text/plain"), "HTTP 500.*boom"),
+        (_response(401, content_type="text/plain"), "HTTP 401"),
+        (_response(307), "HTTP 307"),
+        (requests.ConnectionError("secret url"), "ConnectionError"),
+        (requests.Timeout("secret url"), "Timeout"),
+        (
+            _response(
+                content=ExportLogsServiceResponse(
+                    partial_success={"rejected_log_records": 3, "error_message": "too old"}
+                ).SerializeToString()
+            ),
+            "rejected 3 log records: too old",
+        ),
+    ],
+)
+def test_logfire_send_raises_and_stops_on_failure(tmp_path, monkeypatch, outcome, match):
+    posts = _fake_http(monkeypatch, outcome)
+    with pytest.raises(RuntimeError, match=match) as caught:
+        _sending_transport(tmp_path).send(_records(450))
+    assert len(posts) == 1
+    assert "secret url" not in str(caught.value) and "write-token" not in str(caught.value)
+
+
+def test_logfire_send_raises_when_a_later_batch_fails(tmp_path, monkeypatch):
+    posts = _fake_http(monkeypatch, _response(), _response(500))
+    with pytest.raises(RuntimeError, match="HTTP 500"):
+        _sending_transport(tmp_path).send(_records(450))
+    assert len(posts) == 2
+
+
+def test_logfire_send_stops_at_its_time_limit(tmp_path, monkeypatch):
+    posts = _fake_http(monkeypatch)
+    clock = iter([100.0, 100.0, 102.0, 103.5])
+    monkeypatch.setattr(cloud_records.time, "monotonic", lambda: next(clock))
+    with pytest.raises(RuntimeError, match="3.0 s"):
+        _sending_transport(tmp_path, timeout_s=3.0).send(_records(450))
+    assert [post["timeout"] for post in posts] == [3.0, 1.0]
+
+
+@pytest.mark.parametrize(
+    "settings", [{"enabled": False}, {"token": None}], ids=["disabled", "no-token"]
+)
+def test_logfire_send_without_export_settings_raises(tmp_path, monkeypatch, settings):
+    posts = _fake_http(monkeypatch)
+    with pytest.raises(RuntimeError, match="not enabled"):
+        _sending_transport(tmp_path, **settings).send([_one()])
+    assert posts == []
 
 
 def _fake_query_client(monkeypatch, rows):

@@ -214,8 +214,8 @@ def _retry_after(response: Any, delay: float | None) -> float | None:
     return max(delay, float(raw))
 
 
-def _check(response: Any, url: str) -> None:
-    """Raise unless the endpoint accepted every span."""
+def check_status(response: Any, url: str) -> None:
+    """Raise unless the endpoint answered with success."""
     status = response.status_code
     if not 200 <= status < 300:
         detail = ""
@@ -229,6 +229,11 @@ def _check(response: Any, url: str) -> None:
         raise OtlpExportError(
             f"{display_url(url)} answered HTTP {status} {response.reason or ''}".rstrip() + detail
         )
+
+
+def _check(response: Any, url: str) -> None:
+    """Raise unless the endpoint accepted every span."""
+    check_status(response, url)
     if not response.headers.get("Content-Type", "").startswith("application/x-protobuf"):
         return
     from google.protobuf.message import DecodeError

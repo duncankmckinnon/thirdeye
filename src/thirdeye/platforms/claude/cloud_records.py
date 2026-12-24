@@ -8,19 +8,25 @@ the records between the two machines; Logfire is the only one.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+import time
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from thirdeye import otel_export
+from thirdeye import __version__
 from thirdeye.config import Config
+from thirdeye.otlp import OtlpExportError, check_status, display_url
 
 CHUNK_CHARS = 60_000
 ATTR_PREFIX = "thirdeye.raw."
 
 _PLATFORM = "claude"
 _MESSAGE = "thirdeye raw"
+_SEVERITY_INFO = 9
+_MAX_BATCH_RECORDS = 200
+# Logfire's SDK splits requests above 5 MB; this leaves room for the attributes.
+_MAX_BATCH_BODY_BYTES = 4_000_000
 _KINDS = frozenset({"event", "usage", "meta"})
 _INT_FIELDS = frozenset({"seq", "part", "parts"})
 _REQUIRED = frozenset({"kind", "session_id", "source", "body"}) | _INT_FIELDS
@@ -140,21 +146,61 @@ class RawTransport(Protocol):
 
 
 class LogfireTransport:
-    """Records as Logfire logs: written with the SDK, read with the query API."""
+    """Records as Logfire logs: written over OTLP/HTTP, read with the query API.
 
-    def __init__(self, config: Config, *, timeout_s: float = 3.0) -> None:
+    The SDK is not used to write, since it reports delivery failures only to a
+    logger.
+    """
+
+    def __init__(
+        self, config: Config, *, timeout_s: float = 3.0, base_url: str | None = None
+    ) -> None:
         self._config = config
         self._timeout_s = timeout_s
+        self._base_url = base_url
 
     def send(self, records: Sequence[RawRecord]) -> None:
-        with otel_export.logfire_destination():
-            instance = otel_export._get_instance(self._config, _PLATFORM)
-        if instance is None:
-            raise RuntimeError("Logfire export is not available")
-        for record in records:
-            instance.info(_MESSAGE, **record.attributes())
-        if instance.force_flush(timeout_millis=int(self._timeout_s * 1000)) is False:
-            raise RuntimeError("raw records were not flushed")
+        """Return only once Logfire has accepted every record, else raise."""
+        settings = self._config.logfire
+        if not settings.enabled or not settings.token:
+            raise RuntimeError("Logfire export is not enabled or has no write token")
+
+        import requests
+
+        url = self._logs_url(settings.token)
+        headers = {
+            "User-Agent": f"thirdeye/{__version__}",
+            "Authorization": settings.token,
+            "Content-Type": "application/x-protobuf",
+        }
+        deadline = time.monotonic() + self._timeout_s
+        with requests.Session() as session:
+            # Without an auth handler, requests replaces the Authorization
+            # header with a matching ~/.netrc entry.
+            session.auth = lambda request: request
+            for batch in _batches(records):
+                body = _encode_logs(batch)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise OtlpExportError(f"raw records were not sent within {self._timeout_s} s")
+                try:
+                    # Following a redirect would hand the token to another host.
+                    response = session.post(
+                        url, data=body, headers=headers, timeout=remaining, allow_redirects=False
+                    )
+                except requests.RequestException as exc:
+                    raise OtlpExportError(
+                        f"could not reach {display_url(url)} ({type(exc).__name__})"
+                    ) from None
+                _check_accepted(response, url)
+
+    def _logs_url(self, token: str) -> str:
+        base_url = self._base_url
+        if base_url is None:
+            from logfire._internal.config import get_base_url_from_token
+
+            base_url = get_base_url_from_token(token)
+        return base_url.rstrip("/") + "/v1/logs"
 
     def fetch(
         self, *, after: datetime, owner: str | None = None, limit: int = 10_000
@@ -173,6 +219,68 @@ class LogfireTransport:
         with client_class(read_token=read_token) as client:
             result = client.query_json_rows(sql, min_timestamp=after, limit=limit)
         return [fetched for row in result["rows"] if (fetched := _parse_row(row)) is not None]
+
+
+def _batches(records: Sequence[RawRecord]) -> Iterator[list[RawRecord]]:
+    batch: list[RawRecord] = []
+    size = 0
+    for record in records:
+        length = len(record.body.encode())
+        full = len(batch) == _MAX_BATCH_RECORDS or size + length > _MAX_BATCH_BODY_BYTES
+        if batch and full:
+            yield batch
+            batch, size = [], 0
+        batch.append(record)
+        size += length
+    if batch:
+        yield batch
+
+
+def _encode_logs(records: Sequence[RawRecord]) -> bytes:
+    """An OTLP ``ExportLogsServiceRequest``, one log record per raw record."""
+    from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceRequest
+    from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
+
+    def key_value(key: str, value: str | int) -> KeyValue:
+        kind = "int_value" if isinstance(value, int) else "string_value"
+        return KeyValue(key=key, value=AnyValue(**{kind: value}))
+
+    request = ExportLogsServiceRequest()
+    resource_logs = request.resource_logs.add()
+    resource_logs.resource.attributes.append(key_value("service.name", _PLATFORM))
+    scope_logs = resource_logs.scope_logs.add()
+    scope_logs.scope.name = "thirdeye"
+    scope_logs.scope.version = __version__
+    now = time.time_ns()
+    for record in records:
+        scope_logs.log_records.add(
+            time_unix_nano=now,
+            observed_time_unix_nano=now,
+            severity_number=_SEVERITY_INFO,
+            severity_text="info",
+            body=AnyValue(string_value=_MESSAGE),
+            attributes=[key_value(k, v) for k, v in record.attributes().items()],
+        )
+    return request.SerializeToString()
+
+
+def _check_accepted(response: Any, url: str) -> None:
+    """Raise unless Logfire accepted every log record."""
+    check_status(response, url)
+    if not response.headers.get("Content-Type", "").startswith("application/x-protobuf"):
+        return
+    from google.protobuf.message import DecodeError
+    from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceResponse
+
+    try:
+        partial = ExportLogsServiceResponse.FromString(response.content).partial_success
+    except DecodeError:
+        return
+    if partial.rejected_log_records:
+        raise OtlpExportError(
+            f"{display_url(url)} rejected {partial.rejected_log_records} log records: "
+            f"{partial.error_message[:200]}"
+        )
 
 
 def _sql_string(value: str) -> str:
