@@ -11,12 +11,11 @@ This module never exports: the VM has already sent these turns.
 from __future__ import annotations
 
 import copy
-import inspect
 import json
 import os
 import re
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -47,6 +46,7 @@ _LOCK_NAME = "claude_cloud_sync.lock"
 _LOCK_TIMEOUT_S = 30.0
 _WINDOW_S = 3600.0
 _MIN_WINDOW_S = 60.0
+_TICK = timedelta.resolution
 # How the transport says that a fetch matched more rows than it will read.
 _ROW_CAP_RE = re.compile(r"more than \d+ rows to fetch")
 # How long the watermark waits for a session whose replay keeps failing.
@@ -204,20 +204,15 @@ class _Pass:
         """The records since ``start``, a window at a time, with each window's end.
 
         The last window has no end, so that it includes records stamped by a
-        clock ahead of this one. A transport whose ``fetch`` takes no
-        ``before`` always returns everything, so it is asked only once.
+        clock ahead of this one.
         """
-        if "before" not in inspect.signature(self._transport.fetch).parameters:
-            yield self._transport.fetch(after=start, owner=self._owner), None
-            return
-        fetch: Callable[..., list[Fetched]] = self._transport.fetch
         size = _WINDOW_S
         while True:
             end: datetime | None = start + timedelta(seconds=size)
             if end >= self._now:
                 end = None
             try:
-                fetched = fetch(after=start, before=end, owner=self._owner)
+                fetched = self._transport.fetch(after=start, before=end, owner=self._owner)
             except RuntimeError as exc:
                 if size <= _MIN_WINDOW_S or not _ROW_CAP_RE.match(str(exc)):
                     raise
@@ -227,7 +222,9 @@ class _Pass:
                 yield fetched, None
                 return
             yield [f for f in fetched if f.received_at < end], end
-            start = end
+            # A transport may leave out a record exactly at a bound. Windows
+            # overlap by the smallest step, so that none falls between two.
+            start = end - _TICK
 
     def _replay(self, fetched: list[Fetched], *, final: bool) -> list[Fetched]:
         """Apply what can be applied and return what has to be fetched again."""
@@ -281,12 +278,17 @@ class _Pass:
     def _advance(
         self, fetched: list[Fetched], end: datetime | None, waiting: list[Fetched]
     ) -> None:
-        """Move the watermark up to the first record that has to be fetched again."""
-        if end is None:
-            if not fetched:
-                return
-            end = min(self._now, max(f.received_at for f in fetched))
-        reached = min([end, *(f.received_at for f in waiting)])
+        """Move the watermark to the latest record, or the first still waiting.
+
+        Quiet time counts as read too, so that it is not read on every pass,
+        except the most recent, where a delayed record may still turn up.
+        """
+        read = [min(self._now, f.received_at) for f in fetched]
+        if end is not None:
+            read.append(min(end, self._now - timedelta(seconds=_WINDOW_S)))
+        if not read:
+            return
+        reached = min([max(read), *(f.received_at for f in waiting)])
         saved = self._filter["watermark"]
         if saved is None or reached > datetime.fromisoformat(saved):
             self._filter["watermark"] = reached.isoformat()

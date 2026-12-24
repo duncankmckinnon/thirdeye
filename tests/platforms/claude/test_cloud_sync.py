@@ -36,21 +36,39 @@ TYPES = ["session_start", "user_message", "assistant_message"]
 
 
 class FakeTransport:
-    def __init__(self) -> None:
+    """Reads up to ``before``, and refuses to return more than ``cap`` rows."""
+
+    def __init__(self, cap: int = 1000) -> None:
         self.fetched: list[Fetched] = []
         self.calls: list[dict[str, Any]] = []
         self.error: Exception | None = None
+        self.cap = cap
 
     def add(self, *groups: Iterable[RawRecord], at: datetime = RECEIVED) -> None:
         self.fetched += [Fetched(record, at) for group in groups for record in group]
 
     def fetch(
-        self, *, after: datetime, owner: str | None = None, limit: int = 10_000
+        self,
+        *,
+        after: datetime,
+        before: datetime | None = None,
+        owner: str | None = None,
+        limit: int = 10_000,
     ) -> list[Fetched]:
-        self.calls.append({"after": after, "owner": owner})
+        self.calls.append({"after": after, "before": before, "owner": owner})
         if self.error is not None:
             raise self.error
-        return [f for f in self.fetched if f.received_at >= after]
+        rows = [
+            f
+            for f in self.fetched
+            if self.in_range(f.received_at, after, before) and owner in (None, f.record.owner)
+        ]
+        if len(rows) > self.cap:
+            raise RuntimeError(f"more than {self.cap} rows to fetch; narrow `after`")
+        return rows
+
+    def in_range(self, at: datetime, after: datetime, before: datetime | None) -> bool:
+        return at >= after and (before is None or at < before)
 
 
 @pytest.fixture
@@ -368,7 +386,7 @@ def test_watermark_advances_and_overlaps(config: Config, fake: FakeTransport) ->
     fake.add(ev(1), at=RECEIVED)
 
     sync_once(config, fake, now=NOW)
-    assert fake.calls[-1]["after"] == NOW - timedelta(days=7)
+    assert fake.calls[0]["after"] == NOW - timedelta(days=7)
     state = read_sync_state(config)
     assert datetime.fromisoformat(state["watermark"]) == RECEIVED
     assert datetime.fromisoformat(state["last_run"]) == NOW
@@ -553,46 +571,6 @@ def test_continuing_a_replayed_session_does_not_export_its_open_turn(
     assert len(exported) == (0 if replayed else 1)
 
 
-class WindowedTransport(FakeTransport):
-    """Reads up to ``before``, and refuses to return more than ``cap`` rows."""
-
-    def __init__(self, cap: int = 1000) -> None:
-        super().__init__()
-        self.cap = cap
-
-    def fetch(
-        self,
-        *,
-        after: datetime,
-        before: datetime | None = None,
-        owner: str | None = None,
-        limit: int = 10_000,
-    ) -> list[Fetched]:
-        self.calls.append({"after": after, "before": before, "owner": owner})
-        rows = [
-            f
-            for f in self.fetched
-            if f.received_at >= after
-            and (before is None or f.received_at < before)
-            and owner in (None, f.record.owner)
-        ]
-        if len(rows) > self.cap:
-            raise RuntimeError(f"more than {self.cap} rows to fetch; narrow `after`")
-        return rows
-
-
-class CappedTransport(FakeTransport):
-    """As ``LogfireTransport``: takes no ``before`` and refuses too many rows."""
-
-    def fetch(
-        self, *, after: datetime, owner: str | None = None, limit: int = 10_000
-    ) -> list[Fetched]:
-        rows = super().fetch(after=after, owner=owner)
-        if len(rows) > 3:
-            raise RuntimeError("more than 3 rows to fetch; narrow `after`")
-        return rows
-
-
 def watermark(config: Config, owner: str | None = None) -> datetime | None:
     value = read_sync_state(config, owner)["watermark"]
     return datetime.fromisoformat(value) if value else None
@@ -606,7 +584,7 @@ def break_session(config: Config, sid: str = "s1") -> Path:
 
 
 def test_failing_session_does_not_stall_the_others(config: Config) -> None:
-    capped = CappedTransport()
+    capped = FakeTransport(cap=3)
     break_session(config)
     capped.add(ev(0), at=NOW)
     for hour in range(8):
@@ -662,7 +640,7 @@ def test_failure_long_gone_is_forgotten(config: Config, fake: FakeTransport) -> 
 
 
 def test_window_over_the_row_cap_is_halved(config: Config) -> None:
-    windowed = WindowedTransport(cap=2)
+    windowed = FakeTransport(cap=2)
     start = NOW - timedelta(minutes=50)
     for seq in range(6):
         windowed.add(ev(seq), at=start + timedelta(minutes=8 * seq))
@@ -676,7 +654,7 @@ def test_window_over_the_row_cap_is_halved(config: Config) -> None:
 
 
 def test_smallest_window_over_the_cap_raises_and_keeps_progress(config: Config) -> None:
-    windowed = WindowedTransport(cap=1)
+    windowed = FakeTransport(cap=1)
     windowed.add(ev(0), at=NOW - timedelta(minutes=150))
     windowed.add(ev(1), ev(2), at=NOW - timedelta(minutes=30))
 
@@ -684,27 +662,15 @@ def test_smallest_window_over_the_cap_raises_and_keeps_progress(config: Config) 
         sync_once(config, windowed, now=NOW, lookback=timedelta(hours=3))
 
     assert len(events(config)) == 1
-    reached = watermark(config)
-    assert reached is not None
-    assert NOW - timedelta(minutes=31) <= reached <= NOW - timedelta(minutes=30)
+    assert watermark(config) == NOW - timedelta(hours=1)
     assert "rows to fetch" in read_sync_state(config)["last_error"]
 
 
-def test_other_fetch_errors_are_not_retried(config: Config) -> None:
-    windowed = WindowedTransport()
-    windowed.error = RuntimeError("no Logfire read token")
-    windowed.fetch = _failing_fetch(windowed)  # type: ignore[method-assign]
+def test_other_fetch_errors_are_not_retried(config: Config, fake: FakeTransport) -> None:
+    fake.error = RuntimeError("no Logfire read token")
     with pytest.raises(RuntimeError, match="read token"):
-        sync_once(config, windowed, now=NOW)
-    assert len(windowed.calls) == 1
-
-
-def _failing_fetch(transport: FakeTransport) -> Any:
-    def fetch(*, after: datetime, before: datetime | None = None, owner: str | None = None) -> Any:
-        transport.calls.append({"after": after})
-        raise transport.error or AssertionError
-
-    return fetch
+        sync_once(config, fake, now=NOW)
+    assert len(fake.calls) == 1
 
 
 def test_row_cap_message_of_the_logfire_transport_is_recognised(
@@ -727,9 +693,53 @@ def test_row_cap_message_of_the_logfire_transport_is_recognised(
     assert cloud_sync._ROW_CAP_RE.match(str(raised.value))
 
 
+@pytest.mark.parametrize("after_inclusive", [True, False])
+@pytest.mark.parametrize("before_inclusive", [True, False])
+def test_row_on_a_window_boundary_is_replayed_once(
+    config: Config, after_inclusive: bool, before_inclusive: bool
+) -> None:
+    """Whichever bounds the backend includes."""
+
+    class Edges(FakeTransport):
+        def in_range(self, at: datetime, after: datetime, before: datetime | None) -> bool:
+            return (at > after or (after_inclusive and at == after)) and (
+                before is None or at < before or (before_inclusive and at == before)
+            )
+
+    transport = Edges()
+    boundary = NOW - timedelta(hours=1)
+    transport.add(ev(0), at=boundary - timedelta(microseconds=1))
+    transport.add(ev(1), usage(0), at=boundary)
+    transport.add(ev(2), at=boundary + timedelta(microseconds=1))
+
+    result = sync_once(config, transport, now=NOW, lookback=timedelta(hours=2))
+
+    assert transport.calls[0]["before"] == boundary
+    assert (result.events, result.usage_rows, result.gaps) == (3, 1, 0)
+    assert [data for _, data in events(config)] == [{"n": 0}, {"n": 1}, {"n": 2}]
+    assert len(list(UsageStore(sdir(config)).iter_rows())) == 1
+
+
+def test_idle_time_is_not_read_again(config: Config, fake: FakeTransport) -> None:
+    fake.add(ev(0), at=NOW)
+    sync_once(config, fake, now=NOW)
+    later = NOW + timedelta(days=3)
+    sync_once(config, fake, now=later)
+    fake.calls.clear()
+    sync_once(config, fake, now=later)
+    assert len(fake.calls) == 2
+
+
+def test_delayed_record_after_quiet_time_is_found(config: Config, fake: FakeTransport) -> None:
+    sync_once(config, fake, now=NOW)
+    fake.add(ev(0), at=NOW - timedelta(minutes=50))
+    sync_once(config, fake, now=NOW + timedelta(seconds=30))
+    assert len(events(config)) == 1
+
+
 def test_payload_split_across_windows_is_joined(config: Config) -> None:
     """A gap skipped in one window could be filled by a later one."""
-    windowed = WindowedTransport()
+    windowed = FakeTransport()
     chunks = ev(1, data="x" * (CHUNK_CHARS + 1))
     boundary = NOW - timedelta(hours=1)
     windowed.add(ev(0), chunks[:1], at=boundary - timedelta(seconds=1))
@@ -745,12 +755,13 @@ def test_after_is_bounded_by_lookback(config: Config, fake: FakeTransport) -> No
     fake.add(ev(0), at=NOW)
     sync_once(config, fake, now=NOW)
     later = NOW + timedelta(days=30)
+    fake.calls.clear()
     sync_once(config, fake, now=later)
-    assert fake.calls[-1]["after"] == later - timedelta(days=7)
+    assert fake.calls[0]["after"] == later - timedelta(days=7)
 
 
 def test_each_owner_filter_has_its_own_watermark(config: Config) -> None:
-    transport = WindowedTransport()
+    transport = FakeTransport()
     transport.add(ev(0, sid="theirs", owner="al"), at=NOW - timedelta(hours=5))
     transport.add(ev(0, sid="mine", owner="dm"), at=NOW)
 
@@ -784,9 +795,10 @@ def test_since_rereads_without_duplicates_or_moving_back(
     missed = NOW - timedelta(days=20)
     fake.add(ev(0, sid="s2"), at=missed)
 
+    fake.calls.clear()
     result = sync_once(config, fake, now=NOW, since=missed)
 
-    assert fake.calls[-1]["after"] == missed
+    assert fake.calls[0]["after"] == missed
     assert result.events == 1
     assert len(events(config)) == len(events(config, "s2")) == 1
     assert watermark(config) == NOW

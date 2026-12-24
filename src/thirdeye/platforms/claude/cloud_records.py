@@ -164,9 +164,18 @@ class RawTransport(Protocol):
         """Deliver ``records``, raising on failure."""
 
     def fetch(
-        self, *, after: datetime, owner: str | None = None, limit: int = 10_000
+        self,
+        *,
+        after: datetime,
+        before: datetime | None = None,
+        owner: str | None = None,
+        limit: int = 10_000,
     ) -> list[Fetched]:
-        """Every record received since ``after``, oldest first, read ``limit`` at a time."""
+        """Every record received from ``after`` until ``before``, oldest first.
+
+        Records are read ``limit`` at a time. One received exactly at either
+        bound may or may not be included.
+        """
 
 
 class LogfireTransport:
@@ -226,8 +235,18 @@ class LogfireTransport:
         return base_url.rstrip("/") + "/v1/logs"
 
     def fetch(
-        self, *, after: datetime, owner: str | None = None, limit: int = 10_000
+        self,
+        *,
+        after: datetime,
+        before: datetime | None = None,
+        owner: str | None = None,
+        limit: int = 10_000,
     ) -> list[Fetched]:
+        """See ``RawTransport.fetch``.
+
+        Logfire does not document whether ``min_timestamp`` and
+        ``max_timestamp`` are inclusive, so neither bound is to be relied on.
+        """
         read_token = self._config.logfire.read_token
         if not read_token:
             raise RuntimeError("no Logfire read token")
@@ -249,7 +268,9 @@ class LogfireTransport:
         with client_class(read_token=read_token) as client:
             while True:
                 sql = f"{query} LIMIT {page} OFFSET {offset}"
-                rows = client.query_json_rows(sql, min_timestamp=after, limit=page)["rows"]
+                rows = client.query_json_rows(
+                    sql, min_timestamp=after, max_timestamp=before, limit=page
+                )["rows"]
                 offset += len(rows)
                 if offset > _MAX_FETCH_ROWS:
                     raise RuntimeError(f"more than {_MAX_FETCH_ROWS} rows to fetch; narrow `after`")

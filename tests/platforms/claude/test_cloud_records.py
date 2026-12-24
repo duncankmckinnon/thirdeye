@@ -320,8 +320,9 @@ def _fake_query_client(monkeypatch, rows):
         def __exit__(self, *exc):
             calls["closed"] = True
 
-        def query_json_rows(self, sql, *, min_timestamp, limit):
+        def query_json_rows(self, sql, *, min_timestamp, max_timestamp, limit):
             calls.update(sql=sql, min_timestamp=min_timestamp, limit=limit)
+            calls.setdefault("max_timestamps", []).append(max_timestamp)
             calls["queries"].append(sql)
             page, offset = map(int, re.search(r"LIMIT (\d+) OFFSET (\d+)$", sql).groups())
             assert page == limit
@@ -409,6 +410,19 @@ def test_logfire_fetch_reads_every_page(tmp_path, monkeypatch):
         "4 OFFSET 4",
         "4 OFFSET 8",
     ]
+
+
+def test_logfire_fetch_bounds_every_page(tmp_path, monkeypatch):
+    calls = _fake_query_client(monkeypatch, _rows(10))
+    after = datetime(2026, 1, 1, tzinfo=UTC)
+    before = after + timedelta(hours=1)
+    transport = _reading_transport(tmp_path)
+    assert len(transport.fetch(after=after, before=before, limit=4)) == 10
+    assert calls["max_timestamps"] == [before] * 3
+    assert calls["min_timestamp"] == after
+
+    transport.fetch(after=after)
+    assert calls["max_timestamps"][3:] == [None]
 
 
 def test_logfire_fetch_keeps_paging_past_unparseable_rows(tmp_path, monkeypatch):

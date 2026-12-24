@@ -34,10 +34,16 @@ class FakeTransport:
         self.owners: list[str | None] = []
 
     def fetch(
-        self, *, after: datetime, owner: str | None = None, limit: int = 10_000
+        self,
+        *,
+        after: datetime,
+        before: datetime | None = None,
+        owner: str | None = None,
+        limit: int = 10_000,
     ) -> list[Fetched]:
-        self.owners.append(owner)
         error = self.errors.pop(0) if self.errors else None
+        if error is not None or before is None:  # the last fetch of a pass
+            self.owners.append(owner)
         if error is not None:
             raise error
         return []
