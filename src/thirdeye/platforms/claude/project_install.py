@@ -167,7 +167,7 @@ def _with_command(entries: list[Any], script: str, command: str) -> list[Any]:
         for hook in entry["hooks"]:
             if not _is_owned(hook):
                 hooks.append(hook)
-            elif not placed and script in hook["command"].split():
+            elif not placed and script in hook["command"].replace(";", " ").split():
                 hooks.append({**hook, "command": command})
                 placed = True
         if hooks:
@@ -191,9 +191,12 @@ def install_project_hooks(project_dir: Path) -> dict[str, Any]:
     added = 0
     for event, script in HOOK_EVENTS.items():
         # Run through ``sh``: a shim committed from Windows has no executable bit.
-        # ``|| true``: Claude Code takes exit code 2, which is also how ``sh``
+        # ``; exit 0``: Claude Code takes exit code 2, which is also how ``sh``
         # reports a script it cannot run, as an order to block the tool call.
-        command = f'sh "$CLAUDE_PROJECT_DIR"/{_OWNED_MARKER} {script} || true'
+        # It is ``;`` and not ``||`` because Claude Code on Windows without Git
+        # Bash runs this line in PowerShell, and Windows PowerShell 5.1 cannot
+        # parse ``||``; there ``sh`` is not found and the line still exits 0.
+        command = f'sh "$CLAUDE_PROJECT_DIR"/{_OWNED_MARKER} {script}; exit 0'
         entries = hooks.get(event, [])
         if _owned_commands(entries) == [command]:
             continue
