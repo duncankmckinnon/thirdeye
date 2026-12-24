@@ -1623,12 +1623,12 @@ def _record_shipping(monkeypatch) -> list[tuple]:
     )
     monkeypatch.setattr(
         "thirdeye.platforms.claude.cloud_ship.ship_raw",
-        lambda config, sd, sid: calls.append(("ship", sd, sid)),
+        lambda config, sd, sid, *, budget_s=None: calls.append(("ship", sd, sid, budget_s)),
     )
     return calls
 
 
-@pytest.mark.parametrize("name", _SHIPPING_HOOKS)
+@pytest.mark.parametrize("name", ["stop", "subagent_stop", "stop_failure"])
 def test_turn_end_hooks_drain_then_ship_in_cloud(monkeypatch, env: Path, name: str) -> None:
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
     calls = _record_shipping(monkeypatch)
@@ -1638,7 +1638,7 @@ def test_turn_end_hooks_drain_then_ship_in_cloud(monkeypatch, env: Path, name: s
 
     assert calls == [
         ("drain", env, 3.0),
-        ("ship", session_dir(env, "claude", "ship-me"), "ship-me"),
+        ("ship", session_dir(env, "claude", "ship-me"), "ship-me", None),
     ]
 
 
@@ -1652,21 +1652,71 @@ def test_turn_end_hooks_do_not_ship_locally(monkeypatch, env: Path, name: str) -
     assert calls == []
 
 
-def test_shipping_survives_a_failed_drain_and_never_raises(monkeypatch, env: Path, capsys) -> None:
+@pytest.mark.parametrize(("sync_timeout_ms", "budget"), [(None, 1.0), ("500", 0.5)])
+def test_session_end_ships_briefly_without_draining(
+    monkeypatch, env: Path, sync_timeout_ms: str | None, budget: float
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    if sync_timeout_ms is not None:
+        monkeypatch.setenv("THIRDEYE_OTEL_SYNC_TIMEOUT_MS", sync_timeout_ms)
+    calls = _record_shipping(monkeypatch)
+    _stdin(monkeypatch, {"session_id": "ending", "cwd": "/p"})
+
+    hooks.session_end()
+
+    assert calls == [("ship", session_dir(env, "claude", "ending"), "ending", budget)]
+
+
+def _logged(env: Path, phase: str) -> list[dict]:
+    log = env / "logs" / "usage-errors.jsonl"
+    if not log.exists():
+        return []
+    entries = [json.loads(line) for line in log.read_text().splitlines() if line]
+    return [entry for entry in entries if entry["phase"] == phase]
+
+
+def _boom(*args, **kwargs):
+    raise RuntimeError("boom")
+
+
+@pytest.mark.parametrize(
+    ("drain", "error_class"), [(lambda *a, **kw: False, ""), (_boom, "RuntimeError")]
+)
+def test_failed_drain_is_logged_and_shipping_still_runs(
+    monkeypatch, env: Path, capsys, drain, error_class: str
+) -> None:
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
     calls = _record_shipping(monkeypatch)
-
-    def boom(*args, **kwargs):
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr("thirdeye.otel_worker.drain_queued", boom)
+    monkeypatch.setattr("thirdeye.otel_worker.drain_queued", drain)
     _stdin(monkeypatch, {"session_id": "s", "cwd": "/p"})
+
     hooks.stop()
+
     assert [call[0] for call in calls] == ["ship"]
+    (entry,) = _logged(env, "claude_cloud_drain")
+    assert (entry["level"], entry["session_id"], entry["error_class"]) == ("warn", "s", error_class)
+    assert capsys.readouterr().out == ""
 
-    monkeypatch.setattr("thirdeye.platforms.claude.cloud_ship.ship_raw", boom)
+
+@pytest.mark.parametrize("failure", ["import", "ship"])
+def test_shipping_failure_is_logged_and_the_hook_returns(
+    monkeypatch, env: Path, capsys, failure: str
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    _record_shipping(monkeypatch)
+    if failure == "import":
+        monkeypatch.delattr("thirdeye.platforms.claude.cloud_ship")
+        monkeypatch.setitem(sys.modules, "thirdeye.platforms.claude.cloud_ship", None)
+    else:
+        monkeypatch.setattr("thirdeye.platforms.claude.cloud_ship.ship_raw", _boom)
     _stdin(monkeypatch, {"session_id": "s", "cwd": "/p"})
+
     hooks.stop()
+
+    (entry,) = _logged(env, "claude_cloud_ship")
+    assert entry["error_class"] == (
+        "ModuleNotFoundError" if failure == "import" else "RuntimeError"
+    )
     assert capsys.readouterr().out == ""
 
 

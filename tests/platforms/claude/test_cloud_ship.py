@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Sequence
 from pathlib import Path
@@ -218,7 +219,10 @@ def test_read_cursor_creates_nothing(tmp_path: Path) -> None:
     assert not missing.exists()
 
 
-def test_held_lock_is_quiet(config: Config, sd: Path, fake: FakeTransport) -> None:
+def test_held_lock_is_quiet(
+    config: Config, sd: Path, fake: FakeTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cloud_ship, "_LOCK_TIMEOUT_S", 0.05)
     _append(config)
 
     with locked(sd / "cloud_ship.lock", LockMode.EXCLUSIVE):
@@ -256,7 +260,9 @@ def test_default_transport_uses_sync_timeout(
     monkeypatch.setenv("THIRDEYE_OTEL_SYNC_TIMEOUT_MS", "1500")
 
     assert ship_raw(config, sd, _SID, env=_ENV) == 2
-    assert seen == [1.5]
+    _append(config)
+    assert ship_raw(config, sd, _SID, env=_ENV, budget_s=0.5) == 1
+    assert seen == [1.5, 0.5]
 
 
 # -- slicing -------------------------------------------------------------------
@@ -404,3 +410,44 @@ def test_unshippable_event_gets_a_placeholder(
     assert join_records([events[1]]) == {"thirdeye_unshippable": True, "error": "TypeError"}
     assert [e["phase"] for e in _errors(config)] == ["claude_cloud_ship"]
     assert _cursor_on_disk(sd) == (True, 3, 0)
+
+
+def test_slices_are_capped_by_body_size(config: Config, sd: Path, fake: FakeTransport) -> None:
+    _backlog(config, [{"text": "x" * 100_000} for _ in range(90)])
+
+    _ship(config, sd, fake)
+
+    slices = fake.sent[1:]
+    assert [sorted({r.seq for r in batch}) for batch in slices] == [
+        list(range(0, 39)),
+        list(range(39, 78)),
+        list(range(78, 90)),
+    ]
+    assert all(sum(len(r.body) for r in batch) <= 4_000_000 for batch in slices)
+
+
+def test_oversized_event_is_sliced_alone(config: Config, sd: Path, fake: FakeTransport) -> None:
+    big = {"text": "x" * 4_500_000}
+    _backlog(config, [{"n": 0}, big, {"n": 2}])
+
+    _ship(config, sd, fake)
+
+    assert [sorted({r.seq for r in batch}) for batch in fake.sent[1:]] == [[0], [1], [2]]
+    assert join_records(fake.sent[2]) == big
+
+
+def test_budget_starts_once_the_lock_is_held(
+    config: Config, sd: Path, fake: FakeTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _append(config)
+    now = [100.0]
+
+    @contextlib.contextmanager
+    def slow_lock(*args, **kwargs):
+        with locked(*args, **kwargs):
+            now[0] += 60.0
+            yield
+
+    monkeypatch.setattr(cloud_ship, "locked", slow_lock)
+
+    assert ship_raw(config, sd, _SID, transport=fake, env=_ENV, clock=lambda: now[0]) == 2

@@ -490,7 +490,37 @@ def _close_stale_turn_if_open(
         pass
 
 
-def _ship_if_cloud(config: Config, session_dir_: Path, session_id: str) -> None:
+# Claude Code gives a SessionEnd hook only about 1.5 s.
+_SESSION_END_BUDGET_S = 1.0
+
+
+def _log_cloud_failure(
+    config: Config,
+    phase: str,
+    session_id: str,
+    *,
+    error: Exception | None = None,
+    message: str = "",
+) -> None:
+    with contextlib.suppress(Exception):
+        log_capture_error(
+            thirdeye_home=config.root,
+            phase=phase,
+            platform=_PLATFORM,
+            session_id=session_id,
+            error=error,
+            message=message,
+        )
+
+
+def _ship_if_cloud(
+    config: Config,
+    session_dir_: Path,
+    session_id: str,
+    *,
+    drain: bool = True,
+    max_budget_s: float | None = None,
+) -> None:
     """At a turn end in a cloud VM, finish exports and ship the raw session."""
     try:
         if not is_cloud():
@@ -500,11 +530,21 @@ def _ship_if_cloud(config: Config, session_dir_: Path, session_id: str) -> None:
         from thirdeye.platforms.claude import cloud_ship
 
         # A failed drain costs some spans; the raw events must still ship.
-        with contextlib.suppress(Exception):
-            drain_queued(config.root, timeout_s=_sync_timeout_s())
-        cloud_ship.ship_raw(config, session_dir_, session_id)
-    except Exception:
-        pass
+        if drain:
+            try:
+                if not drain_queued(config.root, timeout_s=_sync_timeout_s()):
+                    _log_cloud_failure(
+                        config,
+                        "claude_cloud_drain",
+                        session_id,
+                        message="queued exports did not drain cleanly in time",
+                    )
+            except Exception as exc:
+                _log_cloud_failure(config, "claude_cloud_drain", session_id, error=exc)
+        budget_s = None if max_budget_s is None else min(max_budget_s, _sync_timeout_s())
+        cloud_ship.ship_raw(config, session_dir_, session_id, budget_s=budget_s)
+    except Exception as exc:
+        _log_cloud_failure(config, "claude_cloud_ship", session_id, error=exc)
 
 
 @_project_guarded
@@ -826,7 +866,13 @@ def session_end() -> None:
         )
         Store(Config.load()).close_session(sid, platform=_PLATFORM)
         config = Config.load()
-        _ship_if_cloud(config, session_dir(config.root, _PLATFORM, sid), sid)
+        _ship_if_cloud(
+            config,
+            session_dir(config.root, _PLATFORM, sid),
+            sid,
+            drain=False,
+            max_budget_s=_SESSION_END_BUDGET_S,
+        )
 
 
 @_project_guarded

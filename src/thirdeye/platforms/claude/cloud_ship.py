@@ -39,6 +39,8 @@ SHIP_CURSOR_NAME = "cloud_ship.json"
 _LOCK_NAME = "cloud_ship.lock"
 _LOCK_TIMEOUT_S = 2.0
 _SLICE_RECORDS = 200
+# Keeps a slice within one HTTP request.
+_SLICE_BODY_CHARS = 4_000_000
 
 # One payload's records, and the cursor position once they are delivered.
 _Group = tuple[list[RawRecord], int]
@@ -71,22 +73,24 @@ def ship_raw(
     transport: RawTransport | None = None,
     env: Mapping[str, str] | None = None,
     clock: Callable[[], float] = time.monotonic,
+    budget_s: float | None = None,
 ) -> int:
     """Send what has not been shipped yet and return how many records were accepted.
 
-    Never raises. Stops at the first failed send, or once the sync timeout is
-    used up; the rest goes at the next turn end.
+    Never raises. Stops at the first failed send, or once ``budget_s`` (by
+    default the sync timeout) is used up; the rest goes at the next turn end.
     """
     sent = 0
     try:
         env = os.environ if env is None else env
         if not is_cloud(env) or not (config.logfire.enabled and config.logfire.token):
             return 0
-        budget_s = _sync_timeout_s()
-        deadline = clock() + budget_s
+        if budget_s is None:
+            budget_s = _sync_timeout_s()
         if transport is None:
             transport = LogfireTransport(config, timeout_s=budget_s)
         with locked(session_dir_ / _LOCK_NAME, LockMode.EXCLUSIVE, timeout=_LOCK_TIMEOUT_S):
+            deadline = clock() + budget_s
             cursor = read_cursor(session_dir_)
             owner = env.get(OWNER_ENV, "")
             for records, advance in _pending(config, session_dir_, session_id, cursor, owner):
@@ -170,13 +174,17 @@ def _event_group(config: Config, event: dict[str, Any], common: Mapping[str, str
 
 
 def _slices(groups: Iterable[_Group]) -> Iterator[_Group]:
-    """Pack whole groups into sends; a group larger than the limit goes alone."""
+    """Pack whole groups into sends; a group over either limit goes alone."""
     batch: list[RawRecord] = []
+    size = 0
     end = 0
     for records, after in groups:
-        if batch and len(batch) + len(records) > _SLICE_RECORDS:
+        length = sum(len(record.body) for record in records)
+        full = len(batch) + len(records) > _SLICE_RECORDS or size + length > _SLICE_BODY_CHARS
+        if batch and full:
             yield batch, end
-            batch = []
+            batch, size = [], 0
+        size += length
         batch.extend(records)
         end = after
     if batch:
