@@ -22,7 +22,13 @@ from thirdeye.platforms.claude.cloud_records import (
     RawRecord,
     split_record,
 )
-from thirdeye.platforms.claude.cloud_sync import LEDGER_NAME, read_sync_state, sync_once
+from thirdeye.platforms.claude.cloud_sync import (
+    LEDGER_NAME,
+    read_default_owner,
+    read_sync_state,
+    sync_once,
+    write_default_owner,
+)
 from thirdeye.reader import SessionReader
 from thirdeye.store import Store
 from thirdeye.tags import TagStore
@@ -706,16 +712,18 @@ def test_row_on_a_window_boundary_is_replayed_once(
                 before is None or at < before or (before_inclusive and at == before)
             )
 
-    transport = Edges()
+    # One row over the cap in all, so the span is read as two windows.
+    transport = Edges(cap=4)
     boundary = NOW - timedelta(hours=1)
+    transport.add(ev(0, sid="s2"), at=boundary - timedelta(minutes=30))
     transport.add(ev(0), at=boundary - timedelta(microseconds=1))
     transport.add(ev(1), usage(0), at=boundary)
     transport.add(ev(2), at=boundary + timedelta(microseconds=1))
 
     result = sync_once(config, transport, now=NOW, lookback=timedelta(hours=2))
 
-    assert transport.calls[0]["before"] == boundary
-    assert (result.events, result.usage_rows, result.gaps) == (3, 1, 0)
+    assert [call["before"] for call in transport.calls] == [None, boundary, None]
+    assert (result.events, result.usage_rows, result.gaps) == (4, 1, 0)
     assert [data for _, data in events(config)] == [{"n": 0}, {"n": 1}, {"n": 2}]
     assert len(list(UsageStore(sdir(config)).iter_rows())) == 1
 
@@ -727,7 +735,32 @@ def test_idle_time_is_not_read_again(config: Config, fake: FakeTransport) -> Non
     sync_once(config, fake, now=later)
     fake.calls.clear()
     sync_once(config, fake, now=later)
-    assert len(fake.calls) == 2
+    (call,) = fake.calls
+    assert call == {
+        "after": later - timedelta(seconds=3600 + 300),
+        "before": None,
+        "owner": None,
+    }
+
+
+@pytest.mark.parametrize("lookback", [timedelta(minutes=5), timedelta(hours=1), timedelta(days=7)])
+def test_a_pass_under_the_row_cap_is_one_open_ended_fetch(
+    config: Config, fake: FakeTransport, lookback: timedelta
+) -> None:
+    fake.add(ev(0))
+    sync_once(config, fake, now=NOW, lookback=lookback)
+    assert fake.calls == [{"after": NOW - lookback, "before": None, "owner": None}]
+
+
+def test_only_the_busy_part_of_a_span_is_read_in_small_windows(config: Config) -> None:
+    """A burst long ago must not leave the rest to be read a minute at a time."""
+    windowed = FakeTransport(cap=2)
+    start = NOW - timedelta(days=7)
+    for seq in range(6):
+        windowed.add(ev(seq), at=start + timedelta(minutes=1 + seq))
+
+    assert sync_once(config, windowed, now=NOW).events == 6
+    assert len(windowed.calls) < 50
 
 
 def test_delayed_record_after_quiet_time_is_found(config: Config, fake: FakeTransport) -> None:
@@ -739,7 +772,7 @@ def test_delayed_record_after_quiet_time_is_found(config: Config, fake: FakeTran
 
 def test_payload_split_across_windows_is_joined(config: Config) -> None:
     """A gap skipped in one window could be filled by a later one."""
-    windowed = FakeTransport()
+    windowed = FakeTransport(cap=3)
     chunks = ev(1, data="x" * (CHUNK_CHARS + 1))
     boundary = NOW - timedelta(hours=1)
     windowed.add(ev(0), chunks[:1], at=boundary - timedelta(seconds=1))
@@ -747,6 +780,7 @@ def test_payload_split_across_windows_is_joined(config: Config) -> None:
 
     result = sync_once(config, windowed, now=NOW, lookback=timedelta(hours=2))
 
+    assert [call["before"] for call in windowed.calls] == [None, boundary, None]
     assert (result.events, result.gaps) == (3, 0)
     assert watermark(config) == boundary
 
@@ -816,3 +850,81 @@ def test_since_later_than_the_watermark_leaves_it(config: Config, fake: FakeTran
     assert watermark(config) == NOW
     sync_once(config, fake, now=later)
     assert len(events(config)) == 2
+
+
+# -- a store that also ships -----------------------------------------------------
+
+
+def test_source_shipped_from_this_store_is_not_replayed(
+    config: Config, fake: FakeTransport
+) -> None:
+    Store(config).append_event(
+        session_id="s1", platform="claude", cwd="/local", t="user_message", data="here"
+    )
+    cursor = {"source": "A", "events_seq": 1, "usage_rows": 1, "meta_sent": True}
+    (sdir(config) / "cloud_ship.json").write_text(json.dumps(cursor), encoding="utf-8")
+    before = meta_path(sdir(config)).read_bytes()
+    fake.add(meta(tags=["mine"]), ev(0), usage(0))
+
+    assert sync_once(config, fake, now=NOW) == cloud_sync.SyncResult()
+    assert events(config) == [("user_message", "here")]
+    assert meta_path(sdir(config)).read_bytes() == before
+    assert not (sdir(config) / LEDGER_NAME).exists()
+    assert watermark(config) == RECEIVED  # nothing is waiting
+
+    fake.add(ev(0, data="b0", source="B"))
+    assert sync_once(config, fake, now=NOW).events == 1
+    assert [data for _, data in events(config)] == ["here", "b0"]
+    assert set(ledger(config)) == {"B"}
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"source": 1}'])
+def test_unreadable_ship_cursor_does_not_stop_replay(
+    config: Config, fake: FakeTransport, text: str
+) -> None:
+    sdir(config).mkdir(parents=True)
+    (sdir(config) / "cloud_ship.json").write_text(text, encoding="utf-8")
+    fake.add(ev(0))
+    assert sync_once(config, fake, now=NOW).events == 1
+
+
+# -- saved owner -----------------------------------------------------------------
+
+
+def test_default_owner_round_trips_beside_the_watermarks(
+    config: Config, fake: FakeTransport
+) -> None:
+    assert read_default_owner(config) is None
+    fake.add(ev(0, owner="dm"))
+    sync_once(config, fake, owner="dm", now=NOW)
+    before = read_sync_state(config, "dm")
+
+    write_default_owner(config, "dm")
+    assert read_default_owner(config) == "dm"
+    assert read_sync_state(config, "dm") == before
+
+    sync_once(config, fake, now=NOW)  # a pass keeps it
+    assert read_default_owner(config) == "dm"
+    assert read_sync_state(config, "dm")["watermark"] == before["watermark"]
+
+    write_default_owner(config, None)
+    assert read_default_owner(config) is None
+    assert read_sync_state(config, "dm")["watermark"] == before["watermark"]
+
+
+def test_default_owner_is_written_under_the_sync_lock(
+    config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cloud_sync, "_LOCK_TIMEOUT_S", 0.01)
+    with locked(config.root / cloud_sync._LOCK_NAME, LockMode.EXCLUSIVE):
+        with pytest.raises(LockTimeout):
+            write_default_owner(config, "dm")
+    assert read_default_owner(config) is None
+
+
+@pytest.mark.parametrize("value", [1, "", None, ["dm"]])
+def test_malformed_default_owner_reads_as_none(config: Config, value: object) -> None:
+    config.root.mkdir(parents=True)
+    state = json.dumps({"filters": {}, "default_owner": value})
+    (config.root / cloud_sync.SYNC_STATE_NAME).write_text(state, encoding="utf-8")
+    assert read_default_owner(config) is None

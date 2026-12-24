@@ -27,7 +27,12 @@ from thirdeye.config import Config
 from thirdeye.meta import read_meta, write_meta
 from thirdeye.paths import meta_path, session_dir
 from thirdeye.platforms.claude.cloud import CLOUD_TAG
-from thirdeye.platforms.claude.cloud_records import Fetched, RawTransport, join_records
+from thirdeye.platforms.claude.cloud_records import (
+    SHIP_CURSOR_NAME,
+    Fetched,
+    RawTransport,
+    join_records,
+)
 from thirdeye.store import Store
 from thirdeye.tags import TagStore, validate_tag
 from thirdeye.usage.errlog import log_capture_error
@@ -44,7 +49,8 @@ _PLATFORM = "claude"
 _PHASE = "claude_cloud_sync"
 _LOCK_NAME = "claude_cloud_sync.lock"
 _LOCK_TIMEOUT_S = 30.0
-_WINDOW_S = 3600.0
+# How long quiet time stays unread, as a delayed record may still turn up in it.
+_RECENT_S = 3600.0
 _MIN_WINDOW_S = 60.0
 _TICK = timedelta.resolution
 # How the transport says that a fetch matched more rows than it will read.
@@ -121,6 +127,19 @@ def read_sync_state(config: Config, owner: str | None = None) -> dict[str, Any]:
     }
 
 
+def read_default_owner(config: Config) -> str | None:
+    """The owner filter that applies where none is given."""
+    return _load_state(config)["default_owner"]
+
+
+def write_default_owner(config: Config, owner: str | None) -> None:
+    """Save that filter, or clear it. Raises ``LockTimeout`` while a pass runs."""
+    with locked(config.root / _LOCK_NAME, LockMode.EXCLUSIVE, timeout=_LOCK_TIMEOUT_S):
+        state = _load_state(config)
+        state["default_owner"] = owner or None
+        _write_json(config.root / SYNC_STATE_NAME, state)
+
+
 def _load_state(config: Config) -> dict[str, Any]:
     try:
         raw = json.loads(fsops.read_text(config.root / SYNC_STATE_NAME))
@@ -132,10 +151,12 @@ def _load_state(config: Config) -> dict[str, Any]:
     if not isinstance(filters, dict):
         # Written before each owner filter had a watermark of its own.
         filters = {"": {"watermark": raw.get("watermark")}}
+    owner = raw.get("default_owner")
     return {
         "filters": {k: _filter_state(v) for k, v in filters.items() if isinstance(v, dict)},
         "last_run": _iso_or_none(raw.get("last_run")),
         "last_error": raw.get("last_error"),
+        "default_owner": owner if isinstance(owner, str) and owner else None,
     }
 
 
@@ -203,21 +224,22 @@ class _Pass:
     def _windows(self, start: datetime) -> Iterator[tuple[list[Fetched], datetime | None]]:
         """The records since ``start``, a window at a time, with each window's end.
 
-        The last window has no end, so that it includes records stamped by a
-        clock ahead of this one.
+        There is one window unless it holds too many rows for the transport,
+        when it is halved. The last window has no end, so that it includes
+        records stamped by a clock ahead of this one.
         """
-        size = _WINDOW_S
-        while True:
-            end: datetime | None = start + timedelta(seconds=size)
-            if end >= self._now:
-                end = None
+        ends: list[datetime | None] = [None]  # of the windows left to read, last to first
+        while ends:
+            end = ends[-1]
             try:
                 fetched = self._transport.fetch(after=start, before=end, owner=self._owner)
             except RuntimeError as exc:
+                size = ((end or self._now) - start).total_seconds()
                 if size <= _MIN_WINDOW_S or not _ROW_CAP_RE.match(str(exc)):
                     raise
-                size = max(size / 2, _MIN_WINDOW_S)
+                ends.append(start + timedelta(seconds=max(size / 2, _MIN_WINDOW_S)))
                 continue
+            ends.pop()
             if end is None:
                 yield fetched, None
                 return
@@ -284,10 +306,7 @@ class _Pass:
         except the most recent, where a delayed record may still turn up.
         """
         read = [min(self._now, f.received_at) for f in fetched]
-        if end is not None:
-            read.append(min(end, self._now - timedelta(seconds=_WINDOW_S)))
-        if not read:
-            return
+        read.append(min(end or self._now, self._now - timedelta(seconds=_RECENT_S)))
         reached = min([max(read), *(f.received_at for f in waiting)])
         saved = self._filter["watermark"]
         if saved is None or reached > datetime.fromisoformat(saved):
@@ -340,6 +359,8 @@ class _SessionReplay:
         nothing is taken for missing yet.
         """
         waiting: list[Fetched] = []
+        shipped = _shipped_source(self._dir)
+        sources = {source: records for source, records in sources.items() if source != shipped}
         try:
             for source, records in sources.items():
                 if source not in self._ledger:
@@ -514,6 +535,18 @@ class _SessionReplay:
 
     def _save_ledger(self) -> None:
         _write_json(self._dir / LEDGER_NAME, self._ledger)
+
+
+def _shipped_source(session_dir_: Path) -> str | None:
+    """The source this session is shipped as from this very store, if it is.
+
+    Its records describe events that are already here.
+    """
+    try:
+        cursor = json.loads(fsops.read_text(session_dir_ / SHIP_CURSOR_NAME))
+    except (OSError, ValueError):
+        return None
+    return cursor.get("source") if isinstance(cursor, dict) else None
 
 
 def _read_ledger(session_dir_: Path) -> dict[str, dict[str, Any]]:
