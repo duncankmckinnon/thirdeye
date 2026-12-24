@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import math
 import os
 import tempfile
 import threading
@@ -154,7 +155,10 @@ def watch(
     runs. Raises ``LockTimeout`` if another watcher is already running.
     """
     stop = stop_event if stop_event is not None else threading.Event()
-    interval = max(interval, MIN_INTERVAL_S)
+    if not math.isfinite(interval):
+        interval = DEFAULT_INTERVAL_S
+    # A wait longer than the maximum raises.
+    interval = min(max(interval, MIN_INTERVAL_S), threading.TIMEOUT_MAX)
     with _acquire_watch_instance_lock(config):
         try:
             while not stop.is_set():

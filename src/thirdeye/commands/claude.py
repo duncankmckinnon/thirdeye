@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import re
 import subprocess
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import click
@@ -19,12 +21,19 @@ from thirdeye.config import Config
 from thirdeye.platforms.claude.cloud_records import LogfireTransport
 from thirdeye.platforms.claude.cloud_service import (
     DEFAULT_INTERVAL_S,
+    MIN_INTERVAL_S,
     install_watch_service,
     uninstall_watch_service,
     watch,
     watch_service_status,
 )
-from thirdeye.platforms.claude.cloud_sync import SyncResult, read_sync_state, sync_once
+from thirdeye.platforms.claude.cloud_sync import (
+    SyncResult,
+    read_default_owner,
+    read_sync_state,
+    sync_once,
+    write_default_owner,
+)
 from thirdeye.platforms.claude.project_install import (
     PROJECT_ATTRIBUTES_REL,
     PROJECT_SETTINGS_REL,
@@ -52,6 +61,7 @@ _IGNORED_WARNING = (
 )
 _SINCE_RE = re.compile(r"(\d+)([dhm])")
 _SINCE_UNITS = {"d": "days", "h": "hours", "m": "minutes"}
+_FAILURE_LOG_S = 3600.0
 
 _dir_option = click.option(
     "--dir",
@@ -123,6 +133,65 @@ def _parse_since(ctx: click.Context, param: click.Parameter, value: str | None) 
     raise click.BadParameter("use a number of days, hours or minutes, such as 7d, 12h or 30m")
 
 
+def _check_interval(ctx: click.Context, param: click.Parameter, value: float) -> float:
+    if not math.isfinite(value) or value < MIN_INTERVAL_S:
+        raise click.BadParameter(f"must be a finite number of at least {MIN_INTERVAL_S:g} seconds")
+    return value
+
+
+_interval_option = click.option(
+    "--interval",
+    type=float,
+    default=DEFAULT_INTERVAL_S,
+    show_default=True,
+    callback=_check_interval,
+    help=f"Seconds between passes, at least {MIN_INTERVAL_S:g}.",
+)
+_owner_option = click.option(
+    "--owner",
+    help="Only pull sessions sent with this THIRDEYE_CLOUD_OWNER. "
+    "Defaults to the one given to enable.",
+)
+_all_owners_option = click.option(
+    "--all-owners", is_flag=True, help="Pull every session, whatever owner enable was given."
+)
+
+
+def _owner_filter(config: Config, owner: str | None, all_owners: bool) -> str | None:
+    if all_owners:
+        if owner is not None:
+            raise click.UsageError("--owner and --all-owners cannot be used together")
+        return None
+    return owner or read_default_owner(config)
+
+
+class _PassLog:
+    """Logs failed passes, leaving out repeats of one failure within an hour."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._logged: tuple[str, str] | None = None
+        self._logged_at = 0.0
+        self._failing = False
+
+    def record(self, outcome: SyncResult | Exception) -> None:
+        if isinstance(outcome, Exception):
+            failure = (type(outcome).__name__, str(outcome))
+            now = monotonic()
+            if failure == self._logged and now - self._logged_at < _FAILURE_LOG_S:
+                return
+            self._write(error=outcome)
+            self._logged, self._logged_at, self._failing = failure, now, True
+        elif self._failing:
+            self._write(message="passes succeed again", level="info")
+            self._failing = False
+
+    def _write(self, **entry: Any) -> None:
+        log_capture_error(
+            thirdeye_home=self._root, phase="claude_cloud_watch", platform="claude", **entry
+        )
+
+
 @click.group(name="claude", help="Claude Code features beyond local tracing.")
 def claude_group() -> None:
     pass
@@ -170,13 +239,7 @@ def remove(project_dir: Path | None) -> None:
 @cloud_group.command("enable", help="Save a read token and start the background watcher.")
 @click.option("--read-token", help="Logfire read token. Prompted for if none is saved.")
 @click.option("--owner", help="Only pull sessions sent with this THIRDEYE_CLOUD_OWNER.")
-@click.option(
-    "--interval",
-    type=float,
-    default=DEFAULT_INTERVAL_S,
-    show_default=True,
-    help="Seconds between passes.",
-)
+@_interval_option
 def enable(read_token: str | None, owner: str | None, interval: float) -> None:
     config = Config.load()
     persisted = config.persisted_logfire_settings()
@@ -196,6 +259,14 @@ def enable(read_token: str | None, owner: str | None, interval: float) -> None:
         raise click.ClickException(
             f"could not query Logfire: {_scrub(str(exc), token)}. The watcher was not installed."
         ) from None
+    try:
+        write_default_owner(config, owner)
+    except LockTimeout:
+        raise click.ClickException(
+            "another sync is running; try again shortly. The watcher was not installed."
+        ) from None
+    except OSError as exc:
+        raise click.ClickException(str(exc)) from exc
     try:
         status = install_watch_service(config, interval=interval, owner=owner)
     except (ServiceError, ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -233,7 +304,8 @@ def status_command(project_dir: Path | None, as_json: bool) -> None:
         service = watch_service_status(config)
     except (ProjectSettingsError, ServiceError, OSError, subprocess.SubprocessError) as exc:
         raise click.ClickException(str(exc)) from exc
-    sync_state: dict[str, Any] = read_sync_state(config)
+    owner = read_default_owner(config)
+    sync_state: dict[str, Any] = read_sync_state(config, owner)
     tokens = (config.logfire.read_token, config.persisted_logfire_settings().read_token)
     if sync_state["last_error"] is not None:
         sync_state["last_error"] = _scrub(str(sync_state["last_error"]), *tokens)
@@ -248,6 +320,7 @@ def status_command(project_dir: Path | None, as_json: bool) -> None:
             "log_path": str(service.log_path) if service.log_path else None,
             "detail": service.detail,
         },
+        "owner": owner,
         "sync": sync_state,
     }
     if as_json:
@@ -256,23 +329,27 @@ def status_command(project_dir: Path | None, as_json: bool) -> None:
     hooks = "installed" if project["installed"] else "not installed"
     state = "running" if service.running else "stopped"
     watcher = f"{state} ({service.backend})" if service.installed else "not installed"
+    scope = f"owner {owner}" if owner else "no owner filter"
     click.echo(f"project hooks : {hooks} ({project['events']} events) in {repo}")
     click.echo(f"read token    : {'present' if report['read_token'] else 'missing'}")
     click.echo(f"watcher       : {watcher}")
+    click.echo(f"owner filter  : {owner or '(none)'}")
     click.echo(f"last sync     : {sync_state['last_run'] or 'never'}")
-    click.echo(f"synced up to  : {sync_state['watermark'] or 'never'} (no owner filter)")
+    click.echo(f"synced up to  : {sync_state['watermark'] or 'never'} ({scope})")
     click.echo(f"last error    : {sync_state['last_error'] or '(none)'}")
 
 
 @cloud_group.command("sync", help="Pull cloud sessions into the local store once.")
-@click.option("--owner", help="Only pull sessions sent with this THIRDEYE_CLOUD_OWNER.")
+@_owner_option
+@_all_owners_option
 @click.option(
     "--since",
     callback=_parse_since,
     help="Fetch from this long ago, such as 7d, 12h or 30m, instead of continuing.",
 )
-def sync(owner: str | None, since: timedelta | None) -> None:
+def sync(owner: str | None, all_owners: bool, since: timedelta | None) -> None:
     config = Config.load()
+    owner = _owner_filter(config, owner, all_owners)
     window: dict[str, datetime] = {} if since is None else {"since": datetime.now(UTC) - since}
     try:
         result = sync_once(config, LogfireTransport(config), owner=owner, **window)
@@ -284,32 +361,25 @@ def sync(owner: str | None, since: timedelta | None) -> None:
 
 
 @cloud_group.command("watch", help="Pull cloud sessions on an interval until interrupted.")
-@click.option(
-    "--interval",
-    type=float,
-    default=DEFAULT_INTERVAL_S,
-    show_default=True,
-    help="Seconds between passes.",
-)
-@click.option("--owner", help="Only pull sessions sent with this THIRDEYE_CLOUD_OWNER.")
+@_interval_option
+@_owner_option
+@_all_owners_option
 @click.option("--service", is_flag=True, help="Run quietly, as the background service does.")
-def watch_command(interval: float, owner: str | None, service: bool) -> None:
+def watch_command(interval: float, owner: str | None, all_owners: bool, service: bool) -> None:
     config = Config.load()
+    owner = _owner_filter(config, owner, all_owners)
+    pass_log = _PassLog(config.root)
 
     def on_pass(outcome: SyncResult | Exception) -> None:
         # An exception from here would end the watcher.
         with contextlib.suppress(Exception):
+            pass_log.record(outcome)
+            if service:
+                return
             if isinstance(outcome, Exception):
-                log_capture_error(
-                    thirdeye_home=config.root,
-                    phase="claude_cloud_watch",
-                    error=outcome,
-                    platform="claude",
-                )
-                if not service:
-                    message = _scrub(str(outcome), config.logfire.read_token)
-                    click.echo(f"sync failed: {message}", err=True)
-            elif not service:
+                message = _scrub(str(outcome), config.logfire.read_token)
+                click.echo(f"sync failed: {message}", err=True)
+            else:
                 click.echo(_summary(outcome))
 
     try:

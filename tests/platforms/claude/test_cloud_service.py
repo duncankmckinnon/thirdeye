@@ -200,8 +200,19 @@ def test_watch_survives_a_pass_that_cannot_take_the_sync_lock(
     assert [type(outcome) for outcome in seen] == [LockTimeout, LockTimeout]
 
 
-@pytest.mark.parametrize(("interval", "waited"), [(0.0, 5.0), (4.9, 5.0), (7.0, 7.0)])
-def test_watch_clamps_short_intervals(config: Config, interval: float, waited: float) -> None:
+@pytest.mark.parametrize(
+    ("interval", "waited"),
+    [
+        (0.0, 5.0),
+        (4.9, 5.0),
+        (7.0, 7.0),
+        (1e300, threading.TIMEOUT_MAX),
+        (float("nan"), DEFAULT_INTERVAL_S),
+        (float("inf"), DEFAULT_INTERVAL_S),
+        (float("-inf"), DEFAULT_INTERVAL_S),
+    ],
+)
+def test_watch_waits_a_usable_interval(config: Config, interval: float, waited: float) -> None:
     stop = RecordingEvent()
     watch(config, FakeTransport(), interval=interval, stop_event=stop)
     assert stop.waits == [waited]
