@@ -43,7 +43,9 @@ def test_install_writes_shim_and_all_events(tmp_path):
     settings = _read(tmp_path / PROJECT_SETTINGS_REL)
     assert set(settings["hooks"]) == set(HOOK_EVENTS)
     stop_cmd = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
-    assert stop_cmd == '"$CLAUDE_PROJECT_DIR"/.claude/hooks/thirdeye_hook.sh thirdeye-claude-stop'
+    assert stop_cmd == (
+        'sh "$CLAUDE_PROJECT_DIR"/.claude/hooks/thirdeye_hook.sh thirdeye-claude-stop'
+    )
     shim = (tmp_path / PROJECT_SHIM_REL).read_bytes()
     assert shim.startswith(b"#!/bin/sh\n") and b"\r" not in shim
     assert b'THIRDEYE_CLAUDE_PROJECT=1 "$BIN"' in shim
@@ -153,3 +155,29 @@ def test_status(tmp_path):
         "events": len(HOOK_EVENTS),
         "shim": True,
     }
+
+
+def test_unprefixed_command_counts_as_installed_and_is_removed(tmp_path):
+    hooks = {
+        event: [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": f'"$CLAUDE_PROJECT_DIR"/.claude/hooks/thirdeye_hook.sh {script}',
+                    }
+                ]
+            }
+        ]
+        for event, script in HOOK_EVENTS.items()
+    }
+    p = _write_settings(tmp_path, json.dumps({"hooks": hooks}))
+    before = p.read_bytes()
+    assert install_project_hooks(tmp_path)["added"] == 0
+    assert p.read_bytes() == before
+    assert project_hooks_status(tmp_path)["events"] == len(HOOK_EVENTS)
+    assert uninstall_project_hooks(tmp_path) == {
+        "removed": len(HOOK_EVENTS),
+        "shim_removed": True,
+    }
+    assert _read(p) == {}

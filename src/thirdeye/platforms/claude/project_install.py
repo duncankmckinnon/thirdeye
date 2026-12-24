@@ -135,9 +135,11 @@ def install_project_hooks(project_dir: Path) -> dict[str, Any]:
     hooks = document.setdefault("hooks", {})
     added = 0
     for event, script in HOOK_EVENTS.items():
-        command = f'"$CLAUDE_PROJECT_DIR"/{_OWNED_MARKER} {script}'
+        # Run through ``sh``: a shim committed from Windows has no executable bit.
+        command = f'sh "$CLAUDE_PROJECT_DIR"/{_OWNED_MARKER} {script}'
         entries = hooks.get(event, [])
-        if command in _owned_commands(entries):
+        # An entry for this script counts with or without the ``sh`` prefix.
+        if any(c.endswith(f"{_OWNED_MARKER} {script}") for c in _owned_commands(entries)):
             continue
         hooks[event] = [
             *_without_owned(entries),
