@@ -1,6 +1,6 @@
 ---
 name: use-thirdeye
-description: Use when an agent needs to set up, verify, or remove thirdeye tracing hooks (Claude Code, Codex, Cursor local and Cloud Agents, Copilot, Antigravity, Grok Build CLI, OpenCode, Pi, or headless/remote VMs) or inspect, search, or evaluate past agent sessions captured by the thirdeye CLI — including Cloud Agent REST/SSE sync and Admin usage capture, debugging tool calls, analyzing token usage, reviewing session efficiency, and running evaluations.
+description: Use when an agent needs to set up, verify, or remove thirdeye tracing hooks (Claude Code local and cloud sessions, Codex, Cursor local and Cloud Agents, Copilot, Antigravity, Grok Build CLI, OpenCode, Pi, or headless/remote VMs) or inspect, search, or evaluate past agent sessions captured by the thirdeye CLI — including Claude Code cloud session sync, Cloud Agent REST/SSE sync and Admin usage capture, debugging tool calls, analyzing token usage, reviewing session efficiency, and running evaluations.
 ---
 
 ## Overview
@@ -17,6 +17,7 @@ Use this when you need to enable, verify, or disable thirdeye tracing for a plat
 
 - [setup-and-tracing.md](references/setup-and-tracing.md) — installing `thirdeye`, interactive `thirdeye setup`, per-platform local hook registration (`add`/`remove`), Copilot archive capture, verifying live traces, and the `<thirdeye_home>` storage layout.
 - [grok-and-cloud-setup.md](references/grok-and-cloud-setup.md) — dedicated setup and explanation for each Grok Build and Cloud mode: Local Grok Build CLI (`grok`), Headless / Persistent Linux VMs (Grok Bot), Grok Build / Cursor Cloud Agents in-VM project hooks (`.grok/hooks/` + `.cursor/hooks.json` + pure `/bin/sh` shims + `uv` environment), automatic background watcher service (`thirdeye grok cloud enable` / `thirdeye setup`), and Host-Side Cloud REST/SSE sync + Admin usage capture.
+- [Claude Code cloud sessions](references/grok-and-cloud-setup.md#claude-code-cloud-sessions) — repository hooks, cloud environment settings, the local watcher that brings cloud sessions into the store, and troubleshooting.
 
 ```bash
 # Enable local hooks for a platform (or run `thirdeye setup`)
@@ -31,6 +32,14 @@ thirdeye add --pi
 
 # Install bundled thirdeye skills for an agent harness
 thirdeye skills add --grok    # .grok/skills (also supports --claude, --codex, or default .agents/skills)
+
+# Claude Code cloud sessions (repo hooks + local watcher, through Logfire)
+thirdeye claude cloud init            # add hooks to this repo (commit them)
+thirdeye claude cloud enable          # save a Logfire read token and start the watcher
+thirdeye claude cloud status          # hooks, read token, watcher, and sync state
+thirdeye claude cloud sync --since 7d # pull once, re-reading the last 7 days
+thirdeye claude cloud disable         # stop the watcher (--clear-token removes the token)
+thirdeye claude cloud remove          # remove the hooks from this repo
 
 # Grok Build / Cursor Cloud Agents (automatic background watcher, in-VM hooks & REST/SSE sync)
 thirdeye grok cloud enable            # persist Cloud API keys and start OS background watcher

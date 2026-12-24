@@ -45,7 +45,7 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 | **OpenCode** | CLI · IDE · App | `thirdeye add --opencode` | Plugin + database |
 | **Pi** | CLI | `thirdeye add --pi` | Extension + session files |
 
-**Cloud Agents** run on remote VMs, so they are captured differently: by a background watcher on your machine, or by hooks inside the VM. See [Always-On Cloud Agents](#always-on-cloud-agents).
+**Cloud Agents** run on remote VMs, so they are captured differently: by a background watcher on your machine, by hooks inside the VM, or, for Claude Code cloud sessions, by both together. See [Always-On Cloud Agents](#always-on-cloud-agents).
 
 ---
 
@@ -137,6 +137,18 @@ thirdeye copilot enable                     # keep CLI and VS Code capture runni
 ```
 
 See the [Copilot guide](docs/copilot-capture.md).
+
+**Claude Code** cloud sessions are captured by hooks committed to your repository, which send each turn through Logfire to a background watcher on your machine:
+
+```bash
+thirdeye claude cloud init    # add the hooks to this repo, then commit them
+thirdeye claude cloud enable  # save a Logfire read token and start the watcher
+thirdeye claude cloud status  # check hooks, watcher, and sync state
+```
+
+Commit `.claude/settings.json` and `.claude/hooks/thirdeye_hook.sh`. In the Claude Code cloud environment settings, allow your region's Logfire host (for example `logfire-us.pydantic.dev`) and set `THIRDEYE_LOGFIRE_TOKEN` to a Logfire write token.
+
+Shortly after each turn ends, the session's events and token usage are in your local store, tagged `cloud` and linked back to the session on claude.ai. Turn traces go to Logfire from the VM, as they do for local sessions. This works for single-repo cloud sessions, which are the ones that read a repository's hooks.
 
 ---
 
