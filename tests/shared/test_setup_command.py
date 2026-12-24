@@ -18,6 +18,12 @@ def _isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+@pytest.fixture(autouse=True)
+def _no_claude_cloud_section(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Covered in test_setup_claude_cloud.py; here it would only add a prompt to every run.
+    monkeypatch.setattr("thirdeye.commands.setup._configure_claude_cloud", lambda _: "skipped")
+
+
 def _fake_platform(name: str, installed: bool = False) -> MagicMock:
     platform = MagicMock()
     platform.display_name = name

@@ -103,6 +103,7 @@ thirdeye setup
 2. **Bundled skills** — symlinks thirdeye's agent skills into the matching harness skill directories.
 3. **Live export** — sends traces to Pydantic Logfire, to any other OpenTelemetry endpoint, or to both.
 4. **Cloud Agents** — optionally enables the always-on background watcher for remote Cloud runs and Admin billing reconciliation.
+5. **Claude Code cloud sessions** — optionally saves a Logfire read token, starts the watcher that copies cloud sessions to this machine, and offers to add the hooks to the repository you run it in.
 
 You can add or remove individual tools anytime with `thirdeye add --<platform>` and `thirdeye remove --<platform>`, or re-run `thirdeye setup` later.
 

@@ -16,7 +16,7 @@ from typing import Any
 import click
 
 from thirdeye._compat.locking import LockTimeout
-from thirdeye._compat.service import ServiceError
+from thirdeye._compat.service import ServiceError, ServiceStatus
 from thirdeye.config import Config
 from thirdeye.platforms.claude.cloud_records import LogfireTransport
 from thirdeye.platforms.claude.cloud_service import (
@@ -236,18 +236,15 @@ def remove(project_dir: Path | None) -> None:
     click.echo(f"Removed {result['removed']} hook entries; {shim}")
 
 
-@cloud_group.command("enable", help="Save a read token and start the background watcher.")
-@click.option("--read-token", help="Logfire read token. Prompted for if none is saved.")
-@click.option("--owner", help="Only pull sessions sent with this THIRDEYE_CLOUD_OWNER.")
-@_interval_option
-def enable(read_token: str | None, owner: str | None, interval: float) -> None:
-    config = Config.load()
+def enable_cloud_capture(
+    config: Config,
+    token: str,
+    *,
+    owner: str | None = None,
+    interval: float = DEFAULT_INTERVAL_S,
+) -> ServiceStatus:
+    """Save the read token, check it against Logfire and start the watcher."""
     persisted = config.persisted_logfire_settings()
-    token = (read_token or "").strip() or persisted.read_token
-    if not token:
-        token = click.prompt("Logfire read token", hide_input=True).strip()
-    if not token:
-        raise click.ClickException("a Logfire read token is required")
     # The result holds the saved settings, without environment overrides, so
     # the check below uses the token the watcher will use.
     config = config.write_logfire_settings(replace(persisted, read_token=token))
@@ -268,9 +265,23 @@ def enable(read_token: str | None, owner: str | None, interval: float) -> None:
     except OSError as exc:
         raise click.ClickException(str(exc)) from exc
     try:
-        status = install_watch_service(config, interval=interval, owner=owner)
+        return install_watch_service(config, interval=interval, owner=owner)
     except (ServiceError, ValueError, OSError, subprocess.SubprocessError) as exc:
         raise click.ClickException(_scrub(str(exc), token)) from exc
+
+
+@cloud_group.command("enable", help="Save a read token and start the background watcher.")
+@click.option("--read-token", help="Logfire read token. Prompted for if none is saved.")
+@click.option("--owner", help="Only pull sessions sent with this THIRDEYE_CLOUD_OWNER.")
+@_interval_option
+def enable(read_token: str | None, owner: str | None, interval: float) -> None:
+    config = Config.load()
+    token = (read_token or "").strip() or config.persisted_logfire_settings().read_token
+    if not token:
+        token = click.prompt("Logfire read token", hide_input=True).strip()
+    if not token:
+        raise click.ClickException("a Logfire read token is required")
+    status = enable_cloud_capture(config, token, owner=owner, interval=interval)
     click.echo(f"Cloud watcher enabled ({status.backend})")
     if status.log_path:
         click.echo(f"Watcher log: {status.log_path}")

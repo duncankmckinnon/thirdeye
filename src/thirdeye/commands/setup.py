@@ -7,12 +7,20 @@ import click
 
 from thirdeye._compat.service import ServiceError
 from thirdeye.commands import add as add_commands
+from thirdeye.commands import claude as claude_commands
 from thirdeye.commands import logfire_cmd, prompts, skill
 from thirdeye.commands.export_setup import configure_exports
 from thirdeye.commands.prompts import Option
 from thirdeye.config import Config
 from thirdeye.platforms.antigravity.install import AntigravityPlatform
 from thirdeye.platforms.base import Platform
+from thirdeye.platforms.claude.cloud_service import install_watch_service, watch_service_status
+from thirdeye.platforms.claude.cloud_sync import read_default_owner
+from thirdeye.platforms.claude.project_install import (
+    ProjectSettingsError,
+    install_project_hooks,
+    project_hooks_status,
+)
 from thirdeye.platforms.codex.install import CodexPlatform
 from thirdeye.platforms.cursor.cloud.cli_helpers import enable_cloud_watch
 from thirdeye.platforms.cursor.cloud.service import (
@@ -183,6 +191,79 @@ def _configure_cloud_agents() -> str:
     return f"enabled ({installed.backend})"
 
 
+def _start_claude_cloud_watcher(config: Config) -> str:
+    owner = read_default_owner(config)
+    token = config.persisted_logfire_settings().read_token
+    try:
+        if token:
+            started = install_watch_service(config, owner=owner)
+        else:
+            token = prompts.secret("Logfire read token:", prompts.required).strip()
+            started = claude_commands.enable_cloud_capture(config, token, owner=owner)
+    except (ValueError, OSError, ServiceError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"  Claude Code cloud watcher started ({started.backend})")
+    return f"enabled ({started.backend})"
+
+
+def _offer_claude_cloud_hooks() -> None:
+    """Offer the repository hooks when setup runs at the top of a git repository."""
+    repo = Path.cwd()
+    init_hint = (
+        "  Run `thirdeye claude cloud init` in each repository whose cloud sessions "
+        "you want captured."
+    )
+    try:
+        at_repo_root = (repo / ".git").exists()
+        installed = at_repo_root and project_hooks_status(repo)["installed"]
+    except (ProjectSettingsError, OSError):
+        click.echo(init_hint)
+        return
+    if installed:
+        click.echo("  This repository already has thirdeye's cloud hooks")
+        return
+    if not at_repo_root or not prompts.confirm(
+        "Add thirdeye's hooks to this repository so its cloud sessions are captured?",
+        default=False,
+    ):
+        click.echo(init_hint)
+        return
+    try:
+        written = install_project_hooks(repo)
+    except (ProjectSettingsError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"  Wrote {written['settings']} and {written['shim']}")
+    click.echo()
+    click.echo(claude_commands.CHECKLIST)
+
+
+def _configure_claude_cloud(configured: list[str]) -> str:
+    if "claude" not in configured:
+        return "skipped (Claude Code tracing is not set up)"
+    click.echo("\nClaude Code cloud sessions")
+    config = Config.load()
+    svc = watch_service_status(config)
+    if svc.installed and svc.running:
+        click.echo(f"  Cloud session watcher: already running ({svc.backend})")
+        return f"already running ({svc.backend})"
+
+    if svc.installed:
+        click.echo(f"  Cloud session watcher is installed ({svc.backend}) but stopped")
+        if not prompts.confirm("Start the Claude Code cloud session watcher?", default=True):
+            return "installed (stopped)"
+        return _start_claude_cloud_watcher(config)
+
+    if not prompts.confirm(
+        "Copy Claude Code cloud sessions to this machine automatically (through Logfire)?",
+        default=False,
+    ):
+        click.echo("  Skipped Claude Code cloud sessions")
+        return "skipped"
+    status = _start_claude_cloud_watcher(config)
+    _offer_claude_cloud_hooks()
+    return status
+
+
 @click.command(help="Interactively configure tracing, agent skills, and live export.")
 def setup() -> None:
     """Walk through the complete thirdeye setup flow."""
@@ -221,6 +302,7 @@ def setup() -> None:
 
     click.echo("\nCloud Agents")
     cloud_status = _configure_cloud_agents()
+    claude_cloud_status = _configure_claude_cloud(all_configured)
 
     click.echo("\nSetup complete.")
     if all_configured:
@@ -232,3 +314,4 @@ def setup() -> None:
     click.echo(f"  Logfire: {logfire_status}")
     click.echo(f"  OpenTelemetry: {otel_status}")
     click.echo(f"  Cloud Agents: {cloud_status}")
+    click.echo(f"  Claude Code cloud sessions: {claude_cloud_status}")
