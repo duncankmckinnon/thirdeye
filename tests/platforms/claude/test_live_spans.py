@@ -155,6 +155,52 @@ class TestLiveSpanJob:
             "2026-08-22T10:00:02.000Z",
         )
 
+    def test_tool_hook_in_cloud_spawns_the_detached_worker(
+        self, monkeypatch: pytest.MonkeyPatch, config: Config, tmp_path: Path
+    ) -> None:
+        session_id = "cloud-tool"
+        transcript = tmp_path / "transcript.jsonl"
+        _start_turn(monkeypatch, config, transcript, session_id=session_id)
+        _append_frames(
+            transcript,
+            _assistant_frame("msg-request", "2026-08-22T10:00:01.000Z", "tool-1"),
+            _user_tool_results("2026-08-22T10:00:02.000Z", "tool-1"),
+        )
+        Store(config).append_event(
+            session_id=session_id,
+            platform="claude",
+            cwd="/project",
+            t="tool_call",
+            data={"tool_name": "Read", "tool_use_id": "tool-1", "tool_input": {}},
+        )
+        monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+        waited: list[list[str]] = []
+        detached: list[list[str]] = []
+        monkeypatch.setattr(
+            "thirdeye._compat.proc.spawn_and_wait",
+            lambda argv, **kw: waited.append(argv) or True,
+        )
+        monkeypatch.setattr(
+            "thirdeye._compat.proc.spawn_detached", lambda argv, **kw: detached.append(argv)
+        )
+        _stdin(
+            monkeypatch,
+            {
+                "session_id": session_id,
+                "cwd": "/project",
+                "tool_name": "Read",
+                "tool_use_id": "tool-1",
+                "tool_response": "done",
+            },
+        )
+
+        hooks.post_tool_use()
+
+        assert waited == []
+        assert len(detached) == 1
+        assert detached[0][1:3] == ["-m", "thirdeye.otel_worker"]
+        assert "--drain" not in detached[0]
+
     def test_failed_tool_span_carries_the_failure_message(
         self, monkeypatch: pytest.MonkeyPatch, config: Config, tmp_path: Path
     ) -> None:

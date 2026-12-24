@@ -490,6 +490,23 @@ def _close_stale_turn_if_open(
         pass
 
 
+def _ship_if_cloud(config: Config, session_dir_: Path, session_id: str) -> None:
+    """At a turn end in a cloud VM, finish exports and ship the raw session."""
+    try:
+        if not is_cloud():
+            return
+        from thirdeye.otel_export import _sync_timeout_s
+        from thirdeye.otel_worker import drain_queued
+        from thirdeye.platforms.claude import cloud_ship
+
+        # A failed drain costs some spans; the raw events must still ship.
+        with contextlib.suppress(Exception):
+            drain_queued(config.root, timeout_s=_sync_timeout_s())
+        cloud_ship.ship_raw(config, session_dir_, session_id)
+    except Exception:
+        pass
+
+
 @_project_guarded
 def session_start() -> None:
     payload = _read_stdin()
@@ -679,6 +696,7 @@ def stop() -> None:
     finally:
         if expected_turn_seq is not None:
             _delete_open_turn(sd, expected_turn_seq=expected_turn_seq)
+        _ship_if_cloud(config, sd, sid)
 
 
 @_project_guarded
@@ -719,19 +737,19 @@ def subagent_stop() -> None:
     if seq is None:
         return
 
+    sd = session_dir(config.root, _PLATFORM, sid)
     try:
         from thirdeye.otel_export import export_subagent_turn
         from thirdeye.platforms.claude.tracing import resolve_subagent_export
 
-        sd = session_dir(config.root, _PLATFORM, sid)
         stop_ev = SessionReader(sd).get_event(seq)
         resolved = resolve_subagent_export(sd, sid, stop_ev)
-        if resolved is None:
-            return
-        turn, tool_use_id = resolved
-        export_subagent_turn(config, sd, sid, _PLATFORM, cwd, turn, tool_use_id)
+        if resolved is not None:
+            turn, tool_use_id = resolved
+            export_subagent_turn(config, sd, sid, _PLATFORM, cwd, turn, tool_use_id)
     except Exception:
         pass
+    _ship_if_cloud(config, sd, sid)
 
 
 @_project_guarded
@@ -784,6 +802,7 @@ def stop_failure() -> None:
     finally:
         if expected_turn_seq is not None:
             _delete_open_turn(sd, expected_turn_seq=expected_turn_seq)
+    _ship_if_cloud(config, sd, sid)
 
 
 @_project_guarded
@@ -806,6 +825,8 @@ def session_end() -> None:
             Config.load(), sid, payload.get("cwd") or os.getcwd(), seq, force=True
         )
         Store(Config.load()).close_session(sid, platform=_PLATFORM)
+        config = Config.load()
+        _ship_if_cloud(config, session_dir(config.root, _PLATFORM, sid), sid)
 
 
 @_project_guarded

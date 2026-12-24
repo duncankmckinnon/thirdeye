@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from thirdeye import otel_export
 from thirdeye._compat.locking import LockMode, LockTimeout, locked_fd
 from thirdeye.config import Config
 from thirdeye.meta import read_meta
@@ -1606,3 +1607,71 @@ def test_local_session_start_has_no_cloud_tag_or_remote(monkeypatch, env: Path) 
     sd = session_dir(env, "claude", "local-session")
     assert "cloud" not in TagStore(sd).unique_tags()
     assert read_meta(meta_path(sd)).extra == {}
+
+
+# -- cloud shipping ------------------------------------------------------------
+
+
+_SHIPPING_HOOKS = ["stop", "subagent_stop", "stop_failure", "session_end"]
+
+
+def _record_shipping(monkeypatch) -> list[tuple]:
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        "thirdeye.otel_worker.drain_queued",
+        lambda root, *, timeout_s: calls.append(("drain", root, timeout_s)),
+    )
+    monkeypatch.setattr(
+        "thirdeye.platforms.claude.cloud_ship.ship_raw",
+        lambda config, sd, sid: calls.append(("ship", sd, sid)),
+    )
+    return calls
+
+
+@pytest.mark.parametrize("name", _SHIPPING_HOOKS)
+def test_turn_end_hooks_drain_then_ship_in_cloud(monkeypatch, env: Path, name: str) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    calls = _record_shipping(monkeypatch)
+    _stdin(monkeypatch, {"session_id": "ship-me", "cwd": "/p"})
+
+    getattr(hooks, name)()
+
+    assert calls == [
+        ("drain", env, 3.0),
+        ("ship", session_dir(env, "claude", "ship-me"), "ship-me"),
+    ]
+
+
+@pytest.mark.parametrize("name", _SHIPPING_HOOKS)
+def test_turn_end_hooks_do_not_ship_locally(monkeypatch, env: Path, name: str) -> None:
+    calls = _record_shipping(monkeypatch)
+    _stdin(monkeypatch, {"session_id": "local", "cwd": "/p"})
+
+    getattr(hooks, name)()
+
+    assert calls == []
+
+
+def test_shipping_survives_a_failed_drain_and_never_raises(monkeypatch, env: Path, capsys) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    calls = _record_shipping(monkeypatch)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("thirdeye.otel_worker.drain_queued", boom)
+    _stdin(monkeypatch, {"session_id": "s", "cwd": "/p"})
+    hooks.stop()
+    assert [call[0] for call in calls] == ["ship"]
+
+    monkeypatch.setattr("thirdeye.platforms.claude.cloud_ship.ship_raw", boom)
+    _stdin(monkeypatch, {"session_id": "s", "cwd": "/p"})
+    hooks.stop()
+    assert capsys.readouterr().out == ""
+
+
+def test_sync_mode_implied_in_cloud(monkeypatch) -> None:
+    monkeypatch.delenv("THIRDEYE_OTEL_SYNC", raising=False)
+    assert otel_export._sync_mode_enabled() is False
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    assert otel_export._sync_mode_enabled() is True
