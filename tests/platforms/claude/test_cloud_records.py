@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import itertools
 import json
+import re
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
@@ -72,6 +75,27 @@ def test_attributes_round_trip_and_reject_malformed():
     assert RawRecord.from_attributes({**attrs, "thirdeye.raw.seq": "x"}) is None
     assert RawRecord.from_attributes({**attrs, "thirdeye.raw.kind": "other"}) is None
     assert RawRecord.from_attributes({**attrs, "thirdeye.raw.part": 1}) is None
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"parts": 0},
+        {"parts": -1},
+        {"part": -1},
+        {"part": 1},
+        {"part": 2},
+        {"seq": -1},
+    ],
+)
+def test_from_attributes_rejects_impossible_numbers(overrides):
+    attrs = _one().attributes()
+    bad = {f"thirdeye.raw.{key}": value for key, value in overrides.items()}
+    assert RawRecord.from_attributes({**attrs, **bad}) is None
+
+
+def test_join_does_not_trust_a_huge_part_count():
+    assert join_records([replace(_one(), parts=10**15)]) is None
 
 
 def test_logfire_fetch_without_read_token_raises(tmp_path, monkeypatch):
@@ -234,13 +258,43 @@ def test_logfire_send_raises_when_a_later_batch_fails(tmp_path, monkeypatch):
     assert len(posts) == 2
 
 
-def test_logfire_send_stops_at_its_time_limit(tmp_path, monkeypatch):
+def test_logfire_send_gives_every_request_the_whole_timeout(tmp_path, monkeypatch):
     posts = _fake_http(monkeypatch)
-    clock = iter([100.0, 100.0, 102.0, 103.5])
-    monkeypatch.setattr(cloud_records.time, "monotonic", lambda: next(clock))
-    with pytest.raises(RuntimeError, match="3.0 s"):
-        _sending_transport(tmp_path, timeout_s=3.0).send(_records(450))
-    assert [post["timeout"] for post in posts] == [3.0, 1.0]
+    # However long earlier batches took, later ones are still sent.
+    monkeypatch.setattr(cloud_records.time, "monotonic", itertools.count(step=100).__next__)
+    _sending_transport(tmp_path, timeout_s=3.0).send(_records(450))
+    assert [post["timeout"] for post in posts] == [3.0, 3.0, 3.0]
+
+
+def test_logfire_send_carries_lone_surrogates(tmp_path, monkeypatch):
+    posts = _fake_http(monkeypatch)
+    # A tool output cut inside an emoji.
+    payload = json.loads(r'{"o":"a\ud83d","long":"' + "é" * 70_000 + r'"}')
+    records = split_record(
+        kind="event",
+        session_id="s\ud83d",
+        source="src\ud83d",
+        seq=0,
+        payload=payload,
+        t="t\ud83d",
+        ts="ts\ud83d",
+        owner="dm\udcff",
+    )
+
+    _sending_transport(tmp_path).send(records)
+
+    [post] = posts
+    arrived = [RawRecord.from_attributes(_attributes(log.attributes)) for log in _log_records(post)]
+    assert arrived == records
+    assert join_records(arrived) == payload
+    first = arrived[0]
+    assert (first.session_id, first.source, first.t, first.ts, first.owner) == (
+        "s?",
+        "src?",
+        "t?",
+        "ts?",
+        "dm?",
+    )
 
 
 @pytest.mark.parametrize(
@@ -254,7 +308,7 @@ def test_logfire_send_without_export_settings_raises(tmp_path, monkeypatch, sett
 
 
 def _fake_query_client(monkeypatch, rows):
-    calls = {}
+    calls = {"queries": []}
 
     class FakeClient:
         def __init__(self, *, read_token):
@@ -268,7 +322,10 @@ def _fake_query_client(monkeypatch, rows):
 
         def query_json_rows(self, sql, *, min_timestamp, limit):
             calls.update(sql=sql, min_timestamp=min_timestamp, limit=limit)
-            return {"columns": [], "rows": rows}
+            calls["queries"].append(sql)
+            page, offset = map(int, re.search(r"LIMIT (\d+) OFFSET (\d+)$", sql).groups())
+            assert page == limit
+            return {"columns": [], "rows": rows[offset : offset + page]}
 
     monkeypatch.setattr(cloud_records, "LogfireQueryClient", FakeClient)
     return calls
@@ -309,7 +366,10 @@ def test_logfire_fetch_parses_rows_and_drops_bad_ones(tmp_path, monkeypatch):
     assert calls["sql"] == (
         "SELECT start_timestamp, attributes FROM records"
         " WHERE attributes->>'thirdeye.raw.platform' = 'claude'"
-        " ORDER BY start_timestamp"
+        " ORDER BY start_timestamp, attributes->>'thirdeye.raw.session_id',"
+        " attributes->>'thirdeye.raw.source', attributes->>'thirdeye.raw.kind',"
+        " attributes->>'thirdeye.raw.seq', attributes->>'thirdeye.raw.part'"
+        " LIMIT 7 OFFSET 0"
     )
 
 
@@ -330,3 +390,51 @@ def test_logfire_fetch_escapes_the_owner_filter(tmp_path, monkeypatch):
         " AND attributes->>'thirdeye.raw.owner' = 'o''neil'' OR ''1''=''1' ORDER BY" in calls["sql"]
     )
     assert calls["limit"] == 10_000
+
+
+def _rows(count):
+    """Rows of one send, which all share a timestamp."""
+    return [
+        {"start_timestamp": "2026-01-01T00:00:00Z", "attributes": _one(seq=seq).attributes()}
+        for seq in range(count)
+    ]
+
+
+def test_logfire_fetch_reads_every_page(tmp_path, monkeypatch):
+    calls = _fake_query_client(monkeypatch, _rows(10))
+    fetched = _reading_transport(tmp_path).fetch(after=datetime(2026, 1, 1, tzinfo=UTC), limit=4)
+    assert [f.record.seq for f in fetched] == list(range(10))
+    assert [sql.rsplit(" LIMIT ", 1)[1] for sql in calls["queries"]] == [
+        "4 OFFSET 0",
+        "4 OFFSET 4",
+        "4 OFFSET 8",
+    ]
+
+
+def test_logfire_fetch_keeps_paging_past_unparseable_rows(tmp_path, monkeypatch):
+    rows = _rows(6)
+    rows[1] = {"start_timestamp": "yesterday", "attributes": None}
+    calls = _fake_query_client(monkeypatch, rows)
+    fetched = _reading_transport(tmp_path).fetch(after=datetime(2026, 1, 1, tzinfo=UTC), limit=4)
+    assert [f.record.seq for f in fetched] == [0, 2, 3, 4, 5]
+    assert len(calls["queries"]) == 2
+
+
+@pytest.mark.parametrize("limit", [0, 50_000])
+def test_logfire_fetch_keeps_the_page_size_in_range(tmp_path, monkeypatch, limit):
+    # The query API returns at most 10,000 rows, which must not read as the end.
+    calls = _fake_query_client(monkeypatch, _rows(2))
+    fetched = _reading_transport(tmp_path).fetch(after=datetime.now(UTC), limit=limit)
+    assert len(fetched) == 2
+    assert calls["limit"] == (1 if limit == 0 else 10_000)
+
+
+def test_logfire_fetch_stops_at_its_row_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(cloud_records, "_MAX_FETCH_ROWS", 8)
+    _fake_query_client(monkeypatch, _rows(8))
+    transport = _reading_transport(tmp_path)
+    assert len(transport.fetch(after=datetime.now(UTC), limit=4)) == 8
+
+    _fake_query_client(monkeypatch, _rows(9))
+    with pytest.raises(RuntimeError, match="more than 8 rows"):
+        transport.fetch(after=datetime.now(UTC), limit=4)

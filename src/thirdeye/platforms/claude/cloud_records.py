@@ -27,6 +27,12 @@ _SEVERITY_INFO = 9
 _MAX_BATCH_RECORDS = 200
 # Logfire's SDK splits requests above 5 MB; this leaves room for the attributes.
 _MAX_BATCH_BODY_BYTES = 4_000_000
+# The query API returns at most this many rows, however many are asked for.
+_MAX_PAGE_ROWS = 10_000
+_MAX_FETCH_ROWS = 200_000
+# Records sent together share a timestamp; these put them in a stable order, so
+# that pages neither skip nor repeat them.
+_FETCH_ORDER = ("session_id", "source", "kind", "seq", "part")
 _KINDS = frozenset({"event", "usage", "meta"})
 _INT_FIELDS = frozenset({"seq", "part", "parts"})
 _REQUIRED = frozenset({"kind", "session_id", "source", "body"}) | _INT_FIELDS
@@ -87,7 +93,8 @@ def split_record(
     owner: str = "",
 ) -> list[RawRecord]:
     """Serialise ``payload`` into as many records as its size needs."""
-    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    text = _json_text(payload)
+    session_id, source, t, ts, owner = map(_encodable, (session_id, source, t, ts, owner))
     chunks = [text[i : i + CHUNK_CHARS] for i in range(0, len(text), CHUNK_CHARS)]
     return [
         RawRecord(
@@ -106,6 +113,22 @@ def split_record(
     ]
 
 
+def _json_text(payload: Any) -> str:
+    """Compact JSON that can always be encoded as UTF-8."""
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        # A lone surrogate, as left by output cut inside an emoji. Escaped, it
+        # still loads as the same value.
+        text = json.dumps(payload, separators=(",", ":"))
+    return text
+
+
+def _encodable(value: str) -> str:
+    return value.encode(errors="replace").decode()
+
+
 def join_records(records: Iterable[RawRecord]) -> Any | None:
     """The payload of one record group, or None unless it is complete.
 
@@ -121,7 +144,8 @@ def join_records(records: Iterable[RawRecord]) -> Any | None:
     if len(groups) != 1:
         return None
     parts = next(iter(groups))[-1]
-    if sorted(bodies) != list(range(parts)):
+    # The count comes first: ``parts`` is whatever a fetched row claimed.
+    if len(bodies) != parts or sorted(bodies) != list(range(parts)):
         return None
     try:
         return json.loads("".join(bodies[part] for part in range(parts)))
@@ -142,7 +166,7 @@ class RawTransport(Protocol):
     def fetch(
         self, *, after: datetime, owner: str | None = None, limit: int = 10_000
     ) -> list[Fetched]:
-        """Records received since ``after``, oldest first."""
+        """Every record received since ``after``, oldest first, read ``limit`` at a time."""
 
 
 class LogfireTransport:
@@ -173,20 +197,19 @@ class LogfireTransport:
             "Authorization": settings.token,
             "Content-Type": "application/x-protobuf",
         }
-        deadline = time.monotonic() + self._timeout_s
         with requests.Session() as session:
             # Without an auth handler, requests replaces the Authorization
             # header with a matching ~/.netrc entry.
             session.auth = lambda request: request
             for batch in _batches(records):
-                body = _encode_logs(batch)
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise OtlpExportError(f"raw records were not sent within {self._timeout_s} s")
                 try:
                     # Following a redirect would hand the token to another host.
                     response = session.post(
-                        url, data=body, headers=headers, timeout=remaining, allow_redirects=False
+                        url,
+                        data=_encode_logs(batch),
+                        headers=headers,
+                        timeout=self._timeout_s,
+                        allow_redirects=False,
                     )
                 except requests.RequestException as exc:
                     raise OtlpExportError(
@@ -215,10 +238,25 @@ class LogfireTransport:
         where = f"attributes->>'{ATTR_PREFIX}platform' = {_sql_string(_PLATFORM)}"
         if owner is not None:
             where += f" AND attributes->>'{ATTR_PREFIX}owner' = {_sql_string(owner)}"
-        sql = f"SELECT start_timestamp, attributes FROM records WHERE {where} ORDER BY start_timestamp"
+        order = ", ".join(f"attributes->>'{ATTR_PREFIX}{name}'" for name in _FETCH_ORDER)
+        query = (
+            f"SELECT start_timestamp, attributes FROM records WHERE {where}"
+            f" ORDER BY start_timestamp, {order}"
+        )
+        page = max(1, min(limit, _MAX_PAGE_ROWS))
+        fetched: list[Fetched] = []
+        offset = 0
         with client_class(read_token=read_token) as client:
-            result = client.query_json_rows(sql, min_timestamp=after, limit=limit)
-        return [fetched for row in result["rows"] if (fetched := _parse_row(row)) is not None]
+            while True:
+                sql = f"{query} LIMIT {page} OFFSET {offset}"
+                rows = client.query_json_rows(sql, min_timestamp=after, limit=page)["rows"]
+                offset += len(rows)
+                if offset > _MAX_FETCH_ROWS:
+                    raise RuntimeError(f"more than {_MAX_FETCH_ROWS} rows to fetch; narrow `after`")
+                fetched += [f for row in rows if (f := _parse_row(row)) is not None]
+                # Judged on the rows read, including any that did not parse.
+                if len(rows) < page:
+                    return fetched
 
 
 def _batches(records: Sequence[RawRecord]) -> Iterator[list[RawRecord]]:
