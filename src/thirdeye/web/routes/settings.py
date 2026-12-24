@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse
 from starlette.routing import Route
 
-from thirdeye.config import LogfireSettings
 from thirdeye.otel_export import status
 from thirdeye.store import Store
 
@@ -36,9 +37,7 @@ async def _enable(request: Request) -> HTMLResponse:
         return HTMLResponse("a Logfire gateway key is required", status_code=400)
     config = request.app.state.config
     persisted = config.persisted_logfire_settings()
-    config = config.write_logfire_settings(
-        LogfireSettings(enabled=True, token=token, api_key=persisted.api_key)
-    )
+    config = config.write_logfire_settings(replace(persisted, enabled=True, token=token))
     request.app.state.config = config
     request.app.state.store = Store(config)
     return _render(request, config)
@@ -47,9 +46,7 @@ async def _enable(request: Request) -> HTMLResponse:
 async def _disable(request: Request) -> HTMLResponse:
     config = request.app.state.config
     persisted = config.persisted_logfire_settings()
-    config = config.write_logfire_settings(
-        LogfireSettings(enabled=False, token=persisted.token, api_key=persisted.api_key)
-    )
+    config = config.write_logfire_settings(replace(persisted, enabled=False))
     request.app.state.config = config
     request.app.state.store = Store(config)
     return _render(request, config)
@@ -62,9 +59,7 @@ async def _save_api_key(request: Request) -> HTMLResponse:
         return HTMLResponse("a Logfire project API key is required", status_code=400)
     config = request.app.state.config
     persisted = config.persisted_logfire_settings()
-    config = config.write_logfire_settings(
-        LogfireSettings(enabled=persisted.enabled, token=persisted.token, api_key=api_key)
-    )
+    config = config.write_logfire_settings(replace(persisted, api_key=api_key))
     request.app.state.config = config
     request.app.state.store = Store(config)
     return _render(request, config)

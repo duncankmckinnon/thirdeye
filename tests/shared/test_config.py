@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -260,6 +261,49 @@ class TestLogfireEnvOverrides:
         assert Config.load().logfire == LogfireSettings(enabled=False, token=None, api_key=None)
 
 
+def test_logfire_read_token_from_yaml(tmp_path, monkeypatch):
+    (tmp_path / "config.yaml").write_text("logfire:\n  read_token: rt-yaml\n")
+    monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+    assert Config.load().logfire.read_token == "rt-yaml"
+
+
+def test_logfire_read_token_env_wins(tmp_path, monkeypatch):
+    (tmp_path / "config.yaml").write_text("logfire:\n  read_token: rt-yaml\n")
+    monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+    monkeypatch.setenv("THIRDEYE_LOGFIRE_READ_TOKEN", " rt-env ")
+    assert Config.load().logfire.read_token == "rt-env"
+    assert Config.load().persisted_logfire_settings().read_token == "rt-yaml"
+
+
+def test_logfire_read_token_absent_is_none(tmp_path, monkeypatch):
+    monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+    assert Config.load().logfire.read_token is None
+    assert LogfireSettings().to_dict()["read_token"] is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_logfire_read_token_alone_restricts_config_mode(tmp_path):
+    Config(root=tmp_path).write_logfire_settings(LogfireSettings(read_token="rt"))
+    assert (tmp_path / "config.yaml").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("args", [["disable"], ["enable"]])
+def test_logfire_commands_keep_saved_read_token(tmp_path, monkeypatch, args):
+    from click.testing import CliRunner
+
+    from thirdeye.commands import logfire_cmd
+
+    monkeypatch.setenv("THIRDEYE_HOME", str(tmp_path))
+    monkeypatch.setattr(logfire_cmd, "is_available", lambda: True)
+    Config.load().write_logfire_settings(LogfireSettings(token="tok", read_token="rt-disk"))
+    monkeypatch.setenv("THIRDEYE_LOGFIRE_READ_TOKEN", "rt-env")
+
+    result = CliRunner().invoke(logfire_cmd.logfire_group, args, input="y\n")
+
+    assert result.exit_code == 0
+    assert Config.load().persisted_logfire_settings().read_token == "rt-disk"
+
+
 class TestPersistedLogfireSettingsAndEnvLeakGuard:
     def test_persisted_logfire_settings_ignores_env_overrides(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -300,7 +344,12 @@ class TestPersistedLogfireSettingsAndEnvLeakGuard:
         assert result.exit_code == 0
 
         on_disk = yaml.safe_load((tmp_path / "config.yaml").read_text(encoding="utf-8"))["logfire"]
-        assert on_disk == {"enabled": False, "token": "disk-tok", "api_key": None}
+        assert on_disk == {
+            "enabled": False,
+            "token": "disk-tok",
+            "api_key": None,
+            "read_token": None,
+        }
         assert "env-secret-tok" not in (tmp_path / "config.yaml").read_text(encoding="utf-8")
         assert "env-secret-api" not in (tmp_path / "config.yaml").read_text(encoding="utf-8")
 

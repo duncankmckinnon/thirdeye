@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import click
 
-from thirdeye.config import Config, LogfireSettings
+from thirdeye.config import Config
 from thirdeye.logfire_auth import LogfireAuthError, mint_write_token
 from thirdeye.otel_export import is_available, status
 
@@ -15,9 +17,7 @@ def enable_with_token(token: str) -> None:
     """Persist a Logfire write token and enable live export."""
     config = Config.load()
     persisted = config.persisted_logfire_settings()
-    config.write_logfire_settings(
-        LogfireSettings(enabled=True, token=token, api_key=persisted.api_key)
-    )
+    config.write_logfire_settings(replace(persisted, enabled=True, token=token))
 
 
 @click.group(name="logfire", help="Export thirdeye sessions to Pydantic Logfire, live.")
@@ -60,9 +60,7 @@ def enable(force_auth: bool) -> None:
 def disable() -> None:
     config = Config.load()
     persisted = config.persisted_logfire_settings()
-    config.write_logfire_settings(
-        LogfireSettings(enabled=False, token=persisted.token, api_key=persisted.api_key)
-    )
+    config.write_logfire_settings(replace(persisted, enabled=False))
     click.echo("logfire export disabled")
 
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 import yaml
 
-from thirdeye.config import Config
+from thirdeye.config import Config, LogfireSettings
 
 
 @pytest.fixture(autouse=True)
@@ -56,4 +56,23 @@ def test_save_dataset_api_key_without_changing_trace_settings(client, web_config
     assert resp.status_code == 200
     assert "project-key" not in resp.text
     on_disk = _on_disk_logfire(web_config)
-    assert on_disk == {"enabled": True, "token": "gateway", "api_key": "project-key"}
+    assert on_disk == {
+        "enabled": True,
+        "token": "gateway",
+        "api_key": "project-key",
+        "read_token": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("path", "data"),
+    [
+        ("/settings/logfire", {"token": "gateway"}),
+        ("/settings/logfire/disable", {}),
+        ("/settings/logfire/api-key", {"api_key": "project-key"}),
+    ],
+)
+def test_logfire_posts_keep_saved_read_token(client, web_config: Config, path, data):
+    web_config.write_logfire_settings(LogfireSettings(token="tok", read_token="rt"))
+    assert client.post(path, data=data).status_code == 200
+    assert _on_disk_logfire(web_config)["read_token"] == "rt"
