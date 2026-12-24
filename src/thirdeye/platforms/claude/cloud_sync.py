@@ -11,11 +11,12 @@ This module never exports: the VM has already sent these turns.
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 import os
 import re
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -44,6 +45,13 @@ _PLATFORM = "claude"
 _PHASE = "claude_cloud_sync"
 _LOCK_NAME = "claude_cloud_sync.lock"
 _LOCK_TIMEOUT_S = 30.0
+_WINDOW_S = 3600.0
+_MIN_WINDOW_S = 60.0
+# How the transport says that a fetch matched more rows than it will read.
+_ROW_CAP_RE = re.compile(r"more than \d+ rows to fetch")
+# How long the watermark waits for a session whose replay keeps failing.
+_FAILURE_HOLD_S = 3600
+_FAILURE_LOG_S = 3600
 _UNKNOWN_CWD = "."
 # Record kind to the ledger field holding the next index wanted.
 _NEXT = {"event": "events", "usage": "usage"}
@@ -78,12 +86,6 @@ class _SourceRecords:
             parts = self.indexed[record.kind].setdefault(record.seq, {})
         parts.setdefault(record.part, fetched)
 
-    def received(self) -> Iterable[datetime]:
-        yield from self.meta
-        for groups in self.indexed.values():
-            for parts in groups.values():
-                yield from (fetched.received_at for fetched in parts.values())
-
 
 def sync_once(
     config: Config,
@@ -92,86 +94,224 @@ def sync_once(
     owner: str | None = None,
     now: datetime | None = None,
     lookback: timedelta = timedelta(days=7),
+    since: datetime | None = None,
 ) -> SyncResult:
     """Fetch what cloud sessions sent since the last pass and append what is new.
 
+    ``since`` fetches from that time instead, however far earlier passes got.
     One pass runs at a time; a second raises ``LockTimeout`` if it cannot start.
     """
     now = datetime.now(UTC) if now is None else now
     lock = config.root / _LOCK_NAME
     with locked(lock, LockMode.EXCLUSIVE, timeout=_LOCK_TIMEOUT_S):
-        saved = read_sync_state(config)["watermark"]
-        watermark = datetime.fromisoformat(saved) if saved else None
-        after = now - lookback if watermark is None else watermark - timedelta(seconds=OVERLAP_S)
-        try:
-            fetched = transport.fetch(after=after, owner=owner)
-        except Exception as exc:
-            _write_sync_state(config, watermark, now, f"{type(exc).__name__}: {exc}")
-            raise
-
-        result = SyncResult()
-        # Records not applied yet must still be inside the next pass's window.
-        unapplied: list[datetime] = []
-        for session_id, sources in _group(config, fetched).items():
-            try:
-                unapplied += _SessionReplay(config, session_id, now, result).run(sources)
-            except Exception as exc:
-                _log(config, session_id, error=exc)
-                # Bounded, so a session that always fails cannot grow the window forever.
-                unapplied += [
-                    at
-                    for records in sources.values()
-                    for at in records.received()
-                    if at >= now - lookback
-                ]
-
-        if fetched:
-            reached = min([now, max(f.received_at for f in fetched), *unapplied])
-            watermark = reached if watermark is None else max(watermark, reached)
-        _write_sync_state(config, watermark, now, None)
-        return result
+        return _Pass(config, transport, owner or None, now).run(lookback, since)
 
 
-def read_sync_state(config: Config) -> dict[str, Any]:
-    """The last pass: ``watermark`` and ``last_run`` (ISO times) and ``last_error``."""
-    try:
-        state = json.loads(fsops.read_text(config.root / SYNC_STATE_NAME))
-    except (OSError, ValueError):
-        state = None
-    if not isinstance(state, dict):
-        state = {}
+def read_sync_state(config: Config, owner: str | None = None) -> dict[str, Any]:
+    """How far passes with this owner filter got, and how the last pass went.
+
+    ``watermark`` and ``last_run`` are ISO times. The last two fields,
+    ``last_run`` and ``last_error``, are about the last pass with any filter.
+    """
+    state = _load_state(config)
     return {
-        "watermark": _iso_or_none(state.get("watermark")),
-        "last_run": _iso_or_none(state.get("last_run")),
-        "last_error": state.get("last_error"),
+        "watermark": state["filters"].get(owner or "", {}).get("watermark"),
+        "last_run": state["last_run"],
+        "last_error": state["last_error"],
     }
 
 
-def _write_sync_state(
-    config: Config, watermark: datetime | None, last_run: datetime, last_error: str | None
-) -> None:
-    state = {
-        "watermark": watermark.isoformat() if watermark else None,
-        "last_run": last_run.isoformat(),
-        "last_error": last_error,
+def _load_state(config: Config) -> dict[str, Any]:
+    try:
+        raw = json.loads(fsops.read_text(config.root / SYNC_STATE_NAME))
+    except (OSError, ValueError):
+        raw = None
+    if not isinstance(raw, dict):
+        raw = {}
+    filters = raw.get("filters")
+    if not isinstance(filters, dict):
+        # Written before each owner filter had a watermark of its own.
+        filters = {"": {"watermark": raw.get("watermark")}}
+    return {
+        "filters": {k: _filter_state(v) for k, v in filters.items() if isinstance(v, dict)},
+        "last_run": _iso_or_none(raw.get("last_run")),
+        "last_error": raw.get("last_error"),
     }
-    _write_json(config.root / SYNC_STATE_NAME, state)
 
 
-def _group(config: Config, fetched: Iterable[Fetched]) -> dict[str, dict[str, _SourceRecords]]:
-    """Records by session, then source. Ids that are unsafe as paths are dropped."""
-    sessions: dict[str, dict[str, _SourceRecords]] = {}
-    unsafe = 0
+def _filter_state(raw: Mapping[str, Any]) -> dict[str, Any]:
+    failing = raw.get("failing")
+    return {
+        "watermark": _iso_or_none(raw.get("watermark")),
+        "failing": {
+            session_id: entry
+            for session_id, entry in (failing if isinstance(failing, dict) else {}).items()
+            if isinstance(entry, dict)
+            and _iso_or_none(entry.get("since"))
+            and _iso_or_none(entry.get("logged"))
+            and type(entry.get("released")) is bool
+        },
+    }
+
+
+class _Pass:
+    """One pass over what the transport holds for one owner filter."""
+
+    def __init__(
+        self, config: Config, transport: RawTransport, owner: str | None, now: datetime
+    ) -> None:
+        self._config = config
+        self._transport = transport
+        self._owner = owner
+        self._now = now
+        self._result = SyncResult()
+        self._state = _load_state(config)
+        self._filter = self._state["filters"].setdefault(owner or "", _filter_state({}))
+        self._updated: set[str] = set()
+        self._seen: set[str] = set()
+
+    def run(self, lookback: timedelta, since: datetime | None) -> SyncResult:
+        usual = self._now - lookback
+        if self._filter["watermark"] is not None:
+            watermark = datetime.fromisoformat(self._filter["watermark"])
+            usual = max(usual, watermark - timedelta(seconds=OVERLAP_S))
+        start = usual if since is None else since
+        unsafe = 0
+        # Records not applied yet. The next window needs them to see what is
+        # missing, and the next pass must fetch them again.
+        waiting: list[Fetched] = []
+        try:
+            for fetched, end in self._windows(start):
+                safe = [f for f in fetched if _has_safe_ids(f)]
+                unsafe += len(fetched) - len(safe)
+                waiting = self._replay(waiting + safe, final=end is None)
+                # Starting any later than usual leaves a stretch unread.
+                if start <= usual:
+                    self._advance(fetched, end, waiting)
+                self._save_state(None)
+        except Exception as exc:
+            self._save_state(f"{type(exc).__name__}: {exc}")
+            raise
+        if unsafe:
+            message = f"skipped {unsafe} records with an invalid session id or source"
+            _log(self._config, "", message=message)
+        self._forget_absent_failures()
+        self._save_state(None)
+        self._result.sessions = len(self._updated)
+        return self._result
+
+    def _windows(self, start: datetime) -> Iterator[tuple[list[Fetched], datetime | None]]:
+        """The records since ``start``, a window at a time, with each window's end.
+
+        The last window has no end, so that it includes records stamped by a
+        clock ahead of this one. A transport whose ``fetch`` takes no
+        ``before`` always returns everything, so it is asked only once.
+        """
+        if "before" not in inspect.signature(self._transport.fetch).parameters:
+            yield self._transport.fetch(after=start, owner=self._owner), None
+            return
+        fetch: Callable[..., list[Fetched]] = self._transport.fetch
+        size = _WINDOW_S
+        while True:
+            end: datetime | None = start + timedelta(seconds=size)
+            if end >= self._now:
+                end = None
+            try:
+                fetched = fetch(after=start, before=end, owner=self._owner)
+            except RuntimeError as exc:
+                if size <= _MIN_WINDOW_S or not _ROW_CAP_RE.match(str(exc)):
+                    raise
+                size = max(size / 2, _MIN_WINDOW_S)
+                continue
+            if end is None:
+                yield fetched, None
+                return
+            yield [f for f in fetched if f.received_at < end], end
+            start = end
+
+    def _replay(self, fetched: list[Fetched], *, final: bool) -> list[Fetched]:
+        """Apply what can be applied and return what has to be fetched again."""
+        waiting: list[Fetched] = []
+        for session_id, records in _by_session(fetched).items():
+            self._seen.add(session_id)
+            applied = self._result.events + self._result.usage_rows
+            try:
+                replay = _SessionReplay(self._config, session_id, self._now, self._result)
+                waiting += replay.run(_by_source(records), final=final)
+                self._filter["failing"].pop(session_id, None)
+            except Exception as exc:
+                if self._hold_after_failure(session_id, exc):
+                    waiting += records
+            if self._result.events + self._result.usage_rows > applied:
+                self._updated.add(session_id)
+        return waiting
+
+    def _hold_after_failure(self, session_id: str, error: Exception) -> bool:
+        """Whether the watermark still waits for a session that just failed.
+
+        It stops waiting some time after the first failure, since every pass
+        fetches all sessions' records again from the watermark on.
+        """
+        now = self._now.isoformat()
+        failing = self._filter["failing"]
+        entry = failing.get(session_id)
+        if entry is None or self._elapsed(entry["logged"]) >= _FAILURE_LOG_S:
+            _log(self._config, session_id, error=error)
+            if entry is None:
+                entry = failing[session_id] = {"since": now, "released": False}
+            entry["logged"] = now
+        if self._elapsed(entry["since"]) < _FAILURE_HOLD_S:
+            return True
+        if not entry["released"]:
+            entry["released"] = True
+            message = f"released after failing since {entry['since']}; its records may be missed"
+            _log(self._config, session_id, message=message)
+        return False
+
+    def _forget_absent_failures(self) -> None:
+        """Let a later failure of a session with nothing left to fetch start afresh."""
+        failing = self._filter["failing"]
+        for session_id in set(failing) - self._seen:
+            if self._elapsed(failing[session_id]["logged"]) >= _FAILURE_LOG_S:
+                del failing[session_id]
+
+    def _elapsed(self, since: str) -> float:
+        return (self._now - datetime.fromisoformat(since)).total_seconds()
+
+    def _advance(
+        self, fetched: list[Fetched], end: datetime | None, waiting: list[Fetched]
+    ) -> None:
+        """Move the watermark up to the first record that has to be fetched again."""
+        if end is None:
+            if not fetched:
+                return
+            end = min(self._now, max(f.received_at for f in fetched))
+        reached = min([end, *(f.received_at for f in waiting)])
+        saved = self._filter["watermark"]
+        if saved is None or reached > datetime.fromisoformat(saved):
+            self._filter["watermark"] = reached.isoformat()
+
+    def _save_state(self, last_error: str | None) -> None:
+        self._state.update(last_run=self._now.isoformat(), last_error=last_error)
+        _write_json(self._config.root / SYNC_STATE_NAME, self._state)
+
+
+def _by_session(fetched: Iterable[Fetched]) -> dict[str, list[Fetched]]:
+    sessions: dict[str, list[Fetched]] = {}
     for item in fetched:
-        record = item.record
-        if not (_is_safe_id(record.session_id) and _is_safe_id(record.source)):
-            unsafe += 1
-            continue
-        sources = sessions.setdefault(record.session_id, {})
-        sources.setdefault(record.source, _SourceRecords()).add(item)
-    if unsafe:
-        _log(config, "", message=f"skipped {unsafe} records with an invalid session id or source")
+        sessions.setdefault(item.record.session_id, []).append(item)
     return sessions
+
+
+def _by_source(fetched: Iterable[Fetched]) -> dict[str, _SourceRecords]:
+    sources: dict[str, _SourceRecords] = {}
+    for item in fetched:
+        sources.setdefault(item.record.source, _SourceRecords()).add(item)
+    return sources
+
+
+def _has_safe_ids(fetched: Fetched) -> bool:
+    return _is_safe_id(fetched.record.session_id) and _is_safe_id(fetched.record.source)
 
 
 def _is_safe_id(value: str) -> bool:
@@ -188,13 +328,16 @@ class _SessionReplay:
         self._result = result
         self._dir = session_dir(config.root, _PLATFORM, session_id)
         self._ledger = _read_ledger(self._dir)
-        # Opened only to write: opening marks an ended session as open again.
+        # Opened only to write, as opening rewrites the session's metadata.
         self._writer: SessionWriter | None = None
 
-    def run(self, sources: Mapping[str, _SourceRecords]) -> list[datetime]:
-        """Append what is next, and return when the records left waiting arrived."""
-        waiting: list[datetime] = []
-        applied_before = self._result.events + self._result.usage_rows
+    def run(self, sources: Mapping[str, _SourceRecords], *, final: bool) -> list[Fetched]:
+        """Append what is next, and return the records left waiting.
+
+        Unless ``final``, there are later records to come in this pass, so
+        nothing is taken for missing yet.
+        """
+        waiting: list[Fetched] = []
         try:
             for source, records in sources.items():
                 if source not in self._ledger:
@@ -202,12 +345,10 @@ class _SessionReplay:
                 if not meta_path(self._dir).exists():
                     self._open()
                 for kind, groups in records.indexed.items():
-                    waiting += self._replay(source, kind, groups)
+                    waiting += self._replay(source, kind, groups, final=final)
         finally:
             if self._writer is not None:
                 self._writer.flush_and_detach()
-            if self._result.events + self._result.usage_rows > applied_before:
-                self._result.sessions += 1
         for source, records in sources.items():
             self._apply_meta(source, records.meta)
         return waiting
@@ -231,12 +372,19 @@ class _SessionReplay:
 
     def _open(self) -> SessionWriter:
         if self._writer is None:
+            existing = read_meta(meta_path(self._dir))
             self._writer = Store(self._config).open_session(
                 self._session_id, platform=_PLATFORM, cwd=_UNKNOWN_CWD
             )
+            if existing is not None:
+                # Opening reopened it, but only its own events decide that.
+                self._writer._meta.status = existing.status
+                self._writer._meta.ended_at = existing.ended_at
         return self._writer
 
-    def _replay(self, source: str, kind: str, groups: Mapping[int, _Parts]) -> list[datetime]:
+    def _replay(
+        self, source: str, kind: str, groups: Mapping[int, _Parts], *, final: bool
+    ) -> list[Fetched]:
         """Apply consecutive payloads, stopping at one that may still arrive."""
         if not groups:
             return []
@@ -274,8 +422,8 @@ class _SessionReplay:
                 return []
 
             waited = self._now - datetime.fromisoformat(first_seen[key])
-            if waited < timedelta(seconds=GAP_GRACE_S):
-                return [f.received_at for s, p in groups.items() if s >= seq for f in p.values()]
+            if not final or waited < timedelta(seconds=GAP_GRACE_S):
+                return [f for s, p in groups.items() if s >= seq for f in p.values()]
             if higher is None:
                 # Nothing follows, so there is no gap to skip. If the sender
                 # does send it again it is applied then.
@@ -295,9 +443,13 @@ class _SessionReplay:
         # The session's times are those of its events, not of this replay.
         if self._created() and ts:
             writer._meta.started_at = min(writer._meta.started_at, ts)
-        ended = t == "session_end"
-        writer._meta.status = "closed" if ended else "open"
-        writer._meta.ended_at = writer._meta.last_ts if ended else None
+        if t == "session_end":
+            writer._meta.status = "closed"
+            writer._meta.ended_at = writer._meta.last_ts
+        elif t == "session_start":
+            # Resumed. Any other event after the end is only a late one.
+            writer._meta.status = "open"
+            writer._meta.ended_at = None
 
     def _created(self) -> bool:
         """Whether the session exists only because of replay."""
@@ -402,6 +554,8 @@ def _write_json(path: Path, data: Mapping[str, Any]) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             json.dump(data, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
         fsops.replace(temporary, path)
     except BaseException:
         fsops.unlink(Path(temporary), missing_ok=True)

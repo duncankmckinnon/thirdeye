@@ -15,7 +15,7 @@ from thirdeye._compat.locking import LockMode, LockTimeout, locked
 from thirdeye.config import Config, LogfireSettings
 from thirdeye.meta import read_meta
 from thirdeye.paths import meta_path, otel_jobs_dir, session_dir, sessions_root
-from thirdeye.platforms.claude import cloud_sync, hooks
+from thirdeye.platforms.claude import cloud_records, cloud_sync, hooks
 from thirdeye.platforms.claude.cloud_records import (
     CHUNK_CHARS,
     Fetched,
@@ -209,7 +209,7 @@ def test_each_gap_gets_its_own_marker(config: Config, fake: FakeTransport) -> No
 
 
 def test_usage_gap_is_marked_and_skipped(config: Config, fake: FakeTransport) -> None:
-    fake.add(ev(0), usage(1))
+    fake.add(ev(0, "session_end"), usage(1))
     sync_once(config, fake, now=NOW)
     assert list(UsageStore(sdir(config)).iter_rows()) == []
 
@@ -217,6 +217,9 @@ def test_usage_gap_is_marked_and_skipped(config: Config, fake: FakeTransport) ->
 
     assert markers(config) == [{"source": "A", "kind": "usage", "from_seq": 0, "to_seq": 0}]
     assert (result.usage_rows, result.gaps) == (1, 1)
+    ended = read_meta(meta_path(sdir(config)))
+    assert ended is not None
+    assert (ended.status, ended.ended_at, ended.event_count) == ("closed", TS[0], 2)
 
 
 def test_held_back_event_stays_in_the_fetch_window(config: Config, fake: FakeTransport) -> None:
@@ -338,6 +341,22 @@ def test_ended_session_is_closed_and_stays_closed(config: Config, fake: FakeTran
         assert (ended.status, ended.ended_at) == ("closed", TS[1])
 
 
+def test_only_a_new_start_reopens_an_ended_session(config: Config, fake: FakeTransport) -> None:
+    def status() -> tuple[str, str | None]:
+        current = read_meta(meta_path(sdir(config)))
+        assert current is not None
+        return current.status, current.ended_at
+
+    fake.add(ev(0, "session_end"))
+    sync_once(config, fake, now=NOW)
+    fake.add(ev(1, "subagent_message"), usage(0))
+    sync_once(config, fake, now=NOW)
+    assert status() == ("closed", TS[0])
+    fake.add(ev(2, "session_start"))
+    sync_once(config, fake, now=NOW)
+    assert status() == ("open", None)
+
+
 def test_owner_is_passed_to_transport(config: Config, fake: FakeTransport) -> None:
     sync_once(config, fake, owner="dm", now=NOW)
     assert fake.calls[-1]["owner"] == "dm"
@@ -454,7 +473,7 @@ def test_unreadable_ledger_is_not_treated_as_a_fresh_one(
         (sdir(config) / LEDGER_NAME).write_text(text, encoding="utf-8")
         sync_once(config, fake, now=NOW)
     assert len(events(config)) == 1
-    assert len(errors(config)) == 3
+    assert len(errors(config)) == 1  # further ones within the hour are not logged
 
 
 @pytest.mark.parametrize("bad", ["", "..", "../x", "a/b", "a\\b", "a:b", "a..b", "a\n", "a b", "."])
@@ -532,3 +551,256 @@ def test_continuing_a_replayed_session_does_not_export_its_open_turn(
 
     assert len(events(config)) == 2
     assert len(exported) == (0 if replayed else 1)
+
+
+class WindowedTransport(FakeTransport):
+    """Reads up to ``before``, and refuses to return more than ``cap`` rows."""
+
+    def __init__(self, cap: int = 1000) -> None:
+        super().__init__()
+        self.cap = cap
+
+    def fetch(
+        self,
+        *,
+        after: datetime,
+        before: datetime | None = None,
+        owner: str | None = None,
+        limit: int = 10_000,
+    ) -> list[Fetched]:
+        self.calls.append({"after": after, "before": before, "owner": owner})
+        rows = [
+            f
+            for f in self.fetched
+            if f.received_at >= after
+            and (before is None or f.received_at < before)
+            and owner in (None, f.record.owner)
+        ]
+        if len(rows) > self.cap:
+            raise RuntimeError(f"more than {self.cap} rows to fetch; narrow `after`")
+        return rows
+
+
+class CappedTransport(FakeTransport):
+    """As ``LogfireTransport``: takes no ``before`` and refuses too many rows."""
+
+    def fetch(
+        self, *, after: datetime, owner: str | None = None, limit: int = 10_000
+    ) -> list[Fetched]:
+        rows = super().fetch(after=after, owner=owner)
+        if len(rows) > 3:
+            raise RuntimeError("more than 3 rows to fetch; narrow `after`")
+        return rows
+
+
+def watermark(config: Config, owner: str | None = None) -> datetime | None:
+    value = read_sync_state(config, owner)["watermark"]
+    return datetime.fromisoformat(value) if value else None
+
+
+def break_session(config: Config, sid: str = "s1") -> Path:
+    path = sdir(config, sid) / LEDGER_NAME
+    path.parent.mkdir(parents=True)
+    path.write_text("{", encoding="utf-8")
+    return path
+
+
+def test_failing_session_does_not_stall_the_others(config: Config) -> None:
+    capped = CappedTransport()
+    break_session(config)
+    capped.add(ev(0), at=NOW)
+    for hour in range(8):
+        at = NOW + timedelta(hours=hour)
+        capped.add(ev(0, sid=f"healthy-{hour}"), at=at)
+        for second in (0, 30, 60):
+            sync_once(config, capped, now=at + timedelta(seconds=second))
+        assert len(events(config, f"healthy-{hour}")) == 1
+        # Held during the first hour only.
+        assert watermark(config) == (NOW if hour == 0 else at)
+
+
+def test_failure_is_logged_hourly_and_its_release_once(config: Config, fake: FakeTransport) -> None:
+    break_session(config)
+    for minute in range(0, 121, 5):
+        now = NOW + timedelta(minutes=minute)
+        # Sent again and again, so the session stays in view after its release.
+        fake.add(ev(0), at=now)
+        sync_once(config, fake, now=now)
+
+    messages = [e["message"] for e in errors(config)]
+    assert len([m for m in messages if m.startswith("released")]) == 1
+    assert len(messages) == 4  # at 0, 60 and 120 minutes, and the release
+
+
+def test_success_clears_a_failure(config: Config, fake: FakeTransport) -> None:
+    broken = break_session(config)
+    fake.add(ev(0), at=NOW)
+    sync_once(config, fake, now=NOW)
+    broken.unlink()
+    sync_once(config, fake, now=NOW + timedelta(seconds=3599))
+    assert len(events(config)) == 1
+
+    # A new failure gets a full hold of its own.
+    broken.write_text("{", encoding="utf-8")
+    second = NOW + timedelta(seconds=3700)
+    fake.add(ev(1), at=second)
+    sync_once(config, fake, now=second)
+    fake.add(ev(0, sid="s2"), at=second + timedelta(seconds=3000))
+    sync_once(config, fake, now=second + timedelta(seconds=3000))
+    assert watermark(config) is not None
+    assert watermark(config) <= second
+
+
+def test_failure_long_gone_is_forgotten(config: Config, fake: FakeTransport) -> None:
+    break_session(config)
+    fake.add(ev(0), at=NOW)
+    sync_once(config, fake, now=NOW)
+    fake.fetched.clear()
+    sync_once(config, fake, now=NOW + timedelta(seconds=3600))
+    state = json.loads((config.root / cloud_sync.SYNC_STATE_NAME).read_text(encoding="utf-8"))
+    assert state["filters"][""]["failing"] == {}
+
+
+def test_window_over_the_row_cap_is_halved(config: Config) -> None:
+    windowed = WindowedTransport(cap=2)
+    start = NOW - timedelta(minutes=50)
+    for seq in range(6):
+        windowed.add(ev(seq), at=start + timedelta(minutes=8 * seq))
+
+    result = sync_once(config, windowed, now=NOW, lookback=timedelta(hours=1))
+
+    assert (result.sessions, result.events) == (1, 6)
+    assert [data for _, data in events(config)] == [{"n": seq} for seq in range(6)]
+    assert watermark(config) == start + timedelta(minutes=40)
+    assert windowed.calls[-1]["before"] is None
+
+
+def test_smallest_window_over_the_cap_raises_and_keeps_progress(config: Config) -> None:
+    windowed = WindowedTransport(cap=1)
+    windowed.add(ev(0), at=NOW - timedelta(minutes=150))
+    windowed.add(ev(1), ev(2), at=NOW - timedelta(minutes=30))
+
+    with pytest.raises(RuntimeError, match="rows to fetch"):
+        sync_once(config, windowed, now=NOW, lookback=timedelta(hours=3))
+
+    assert len(events(config)) == 1
+    reached = watermark(config)
+    assert reached is not None
+    assert NOW - timedelta(minutes=31) <= reached <= NOW - timedelta(minutes=30)
+    assert "rows to fetch" in read_sync_state(config)["last_error"]
+
+
+def test_other_fetch_errors_are_not_retried(config: Config) -> None:
+    windowed = WindowedTransport()
+    windowed.error = RuntimeError("no Logfire read token")
+    windowed.fetch = _failing_fetch(windowed)  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="read token"):
+        sync_once(config, windowed, now=NOW)
+    assert len(windowed.calls) == 1
+
+
+def _failing_fetch(transport: FakeTransport) -> Any:
+    def fetch(*, after: datetime, before: datetime | None = None, owner: str | None = None) -> Any:
+        transport.calls.append({"after": after})
+        raise transport.error or AssertionError
+
+    return fetch
+
+
+def test_row_cap_message_of_the_logfire_transport_is_recognised(
+    config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Client:
+        def __init__(self, **_: Any) -> None: ...
+        def __enter__(self) -> Client:
+            return self
+
+        def __exit__(self, *_: object) -> None: ...
+        def query_json_rows(self, *_: Any, **__: Any) -> dict[str, Any]:
+            return {"rows": [{}]}
+
+    monkeypatch.setattr(cloud_records, "LogfireQueryClient", Client)
+    monkeypatch.setattr(cloud_records, "_MAX_FETCH_ROWS", 0)
+    reading = Config(root=config.root, logfire=LogfireSettings(read_token="test-token"))
+    with pytest.raises(RuntimeError) as raised:
+        cloud_records.LogfireTransport(reading).fetch(after=NOW)
+    assert cloud_sync._ROW_CAP_RE.match(str(raised.value))
+
+
+def test_payload_split_across_windows_is_joined(config: Config) -> None:
+    """A gap skipped in one window could be filled by a later one."""
+    windowed = WindowedTransport()
+    chunks = ev(1, data="x" * (CHUNK_CHARS + 1))
+    boundary = NOW - timedelta(hours=1)
+    windowed.add(ev(0), chunks[:1], at=boundary - timedelta(seconds=1))
+    windowed.add(chunks[1:], ev(2), at=boundary)
+
+    result = sync_once(config, windowed, now=NOW, lookback=timedelta(hours=2))
+
+    assert (result.events, result.gaps) == (3, 0)
+    assert watermark(config) == boundary
+
+
+def test_after_is_bounded_by_lookback(config: Config, fake: FakeTransport) -> None:
+    fake.add(ev(0), at=NOW)
+    sync_once(config, fake, now=NOW)
+    later = NOW + timedelta(days=30)
+    sync_once(config, fake, now=later)
+    assert fake.calls[-1]["after"] == later - timedelta(days=7)
+
+
+def test_each_owner_filter_has_its_own_watermark(config: Config) -> None:
+    transport = WindowedTransport()
+    transport.add(ev(0, sid="theirs", owner="al"), at=NOW - timedelta(hours=5))
+    transport.add(ev(0, sid="mine", owner="dm"), at=NOW)
+
+    sync_once(config, transport, owner="dm", now=NOW)
+    assert watermark(config, "dm") == NOW
+    assert watermark(config) is None
+    assert not sdir(config, "theirs").exists()
+
+    result = sync_once(config, transport, now=NOW)
+    assert result.events == 1
+    assert len(events(config, "theirs")) == 1
+    assert len(events(config, "mine")) == 1
+
+
+def test_single_watermark_state_file_is_honoured(config: Config, fake: FakeTransport) -> None:
+    config.root.mkdir(parents=True)
+    old = {"watermark": RECEIVED.isoformat(), "last_run": NOW.isoformat(), "last_error": None}
+    (config.root / cloud_sync.SYNC_STATE_NAME).write_text(json.dumps(old), encoding="utf-8")
+
+    assert read_sync_state(config) == old
+    assert read_sync_state(config, "dm")["watermark"] is None
+    sync_once(config, fake, now=NOW)
+    assert fake.calls[-1]["after"] == RECEIVED - timedelta(seconds=300)
+
+
+def test_since_rereads_without_duplicates_or_moving_back(
+    config: Config, fake: FakeTransport
+) -> None:
+    fake.add(ev(0), at=NOW)
+    sync_once(config, fake, now=NOW)
+    missed = NOW - timedelta(days=20)
+    fake.add(ev(0, sid="s2"), at=missed)
+
+    result = sync_once(config, fake, now=NOW, since=missed)
+
+    assert fake.calls[-1]["after"] == missed
+    assert result.events == 1
+    assert len(events(config)) == len(events(config, "s2")) == 1
+    assert watermark(config) == NOW
+
+
+def test_since_later_than_the_watermark_leaves_it(config: Config, fake: FakeTransport) -> None:
+    """Moving it would skip what lies between the two."""
+    fake.add(ev(0), at=NOW)
+    sync_once(config, fake, now=NOW)
+    later = NOW + timedelta(hours=5)
+    fake.add(ev(1), at=NOW + timedelta(hours=1))
+    fake.add(ev(0, sid="s2"), at=later)
+
+    sync_once(config, fake, now=later, since=later - timedelta(hours=1))
+    assert watermark(config) == NOW
+    sync_once(config, fake, now=later)
+    assert len(events(config)) == 2
