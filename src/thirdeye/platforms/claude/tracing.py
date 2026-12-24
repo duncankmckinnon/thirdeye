@@ -367,6 +367,12 @@ def build_turn(
         turn_seq = int(marker["turn_seq"])
 
     if marker is None:
+        from thirdeye.platforms.claude.cloud_sync import LEDGER_NAME
+
+        # Without a marker the turn is found in the log, where it may be one
+        # replayed from a cloud session. The VM exports those itself.
+        if (session_dir_ / LEDGER_NAME).exists():
+            return None
         user_message = _unmatched_user_message(session_dir_, stop_seq)
         if user_message is None:
             return None
