@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from thirdeye.platforms.claude.constants import HOOK_EVENTS
 from thirdeye.platforms.claude.project_install import (
+    PROJECT_ATTRIBUTES_REL,
     PROJECT_SETTINGS_REL,
     PROJECT_SHIM_REL,
     ProjectSettingsError,
@@ -18,6 +21,8 @@ from thirdeye.platforms.claude.project_install import (
 
 FOREIGN_ENTRY = {"hooks": [{"type": "command", "command": "other"}]}
 PERMISSIONS = {"allow": ["Bash(ls)"]}
+ATTRIBUTES_LINE = "thirdeye_hook.sh text eol=lf"
+SHIM_COMMAND = '"$CLAUDE_PROJECT_DIR"/.claude/hooks/thirdeye_hook.sh'
 
 
 def _write_settings(project: Path, content: str) -> Path:
@@ -44,7 +49,7 @@ def test_install_writes_shim_and_all_events(tmp_path):
     assert set(settings["hooks"]) == set(HOOK_EVENTS)
     stop_cmd = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
     assert stop_cmd == (
-        'sh "$CLAUDE_PROJECT_DIR"/.claude/hooks/thirdeye_hook.sh thirdeye-claude-stop'
+        'sh "$CLAUDE_PROJECT_DIR"/.claude/hooks/thirdeye_hook.sh thirdeye-claude-stop || true'
     )
     shim = (tmp_path / PROJECT_SHIM_REL).read_bytes()
     assert shim.startswith(b"#!/bin/sh\n") and b"\r" not in shim
@@ -157,27 +162,163 @@ def test_status(tmp_path):
     }
 
 
-def test_unprefixed_command_counts_as_installed_and_is_removed(tmp_path):
+def _command(script: str) -> str:
+    return f"sh {SHIM_COMMAND} {script} || true"
+
+
+@pytest.fixture(params=["", "sh "], ids=["unprefixed", "sh"])
+def older_settings(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    """Settings scaffolded before the command ended in ``|| true``."""
     hooks = {
         event: [
+            FOREIGN_ENTRY,
             {
                 "hooks": [
                     {
                         "type": "command",
-                        "command": f'"$CLAUDE_PROJECT_DIR"/.claude/hooks/thirdeye_hook.sh {script}',
+                        "command": f"{request.param}{SHIM_COMMAND} {script}",
+                        "timeout": 20,
                     }
                 ]
-            }
+            },
         ]
         for event, script in HOOK_EVENTS.items()
     }
-    p = _write_settings(tmp_path, json.dumps({"hooks": hooks}))
-    before = p.read_bytes()
-    assert install_project_hooks(tmp_path)["added"] == 0
-    assert p.read_bytes() == before
-    assert project_hooks_status(tmp_path)["events"] == len(HOOK_EVENTS)
-    assert uninstall_project_hooks(tmp_path) == {
-        "removed": len(HOOK_EVENTS),
-        "shim_removed": True,
+    return _write_settings(tmp_path, json.dumps({"hooks": hooks}))
+
+
+def test_older_commands_are_upgraded_in_place(tmp_path, older_settings):
+    assert install_project_hooks(tmp_path)["added"] == len(HOOK_EVENTS)
+    assert _read(older_settings)["hooks"] == {
+        event: [
+            FOREIGN_ENTRY,
+            {"hooks": [{"type": "command", "command": _command(script), "timeout": 20}]},
+        ]
+        for event, script in HOOK_EVENTS.items()
     }
-    assert _read(p) == {}
+    assert install_project_hooks(tmp_path)["added"] == 0
+
+
+def test_older_commands_are_counted_and_removed(tmp_path, older_settings):
+    assert project_hooks_status(tmp_path)["events"] == len(HOOK_EVENTS)
+    assert uninstall_project_hooks(tmp_path)["removed"] == len(HOOK_EVENTS)
+    assert _read(older_settings) == {"hooks": {event: [FOREIGN_ENTRY] for event in HOOK_EVENTS}}
+
+
+def test_upgrade_leaves_one_hook_where_forms_were_mixed(tmp_path):
+    script = HOOK_EVENTS["Stop"]
+    entries = [
+        {"hooks": [{"type": "command", "command": command}]}
+        for command in (f"{SHIM_COMMAND} {script}", _command(script))
+    ]
+    p = _write_settings(tmp_path, json.dumps({"hooks": {"Stop": entries}}))
+    install_project_hooks(tmp_path)
+    assert _read(p)["hooks"]["Stop"] == entries[1:]
+
+
+# -- line endings ----------------------------------------------------------------
+
+
+def test_attributes_file_is_written_once_and_removed(tmp_path):
+    path = tmp_path / PROJECT_ATTRIBUTES_REL
+    assert PROJECT_ATTRIBUTES_REL.as_posix() == ".claude/hooks/.gitattributes"
+    for _ in range(2):
+        install_project_hooks(tmp_path)
+        assert path.read_bytes() == f"{ATTRIBUTES_LINE}\n".encode()
+    uninstall_project_hooks(tmp_path)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("existing", [b"*.py text\n", b"*.py text", b"# caf\xe9\r\n*.py text\r\n"])
+def test_attributes_file_keeps_other_lines(tmp_path, existing):
+    path = tmp_path / PROJECT_ATTRIBUTES_REL
+    path.parent.mkdir(parents=True)
+    path.write_bytes(existing)
+    for _ in range(2):
+        install_project_hooks(tmp_path)
+        lines = path.read_bytes().splitlines()
+        assert lines == [*existing.splitlines(), ATTRIBUTES_LINE.encode()]
+    uninstall_project_hooks(tmp_path)
+    assert path.read_bytes().splitlines() == existing.splitlines()
+
+
+def test_uninstall_leaves_an_attributes_file_without_our_line(tmp_path):
+    path = tmp_path / PROJECT_ATTRIBUTES_REL
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"")
+    uninstall_project_hooks(tmp_path)
+    assert path.read_bytes() == b""
+
+
+# -- running the shim ------------------------------------------------------------
+
+posix_only = pytest.mark.skipif(os.name == "nt", reason="runs the shim under /bin/sh")
+
+
+@pytest.fixture
+def shell(tmp_path: Path):
+    """Run a script line in a scaffolded project, with only ``cat`` and ``sh`` on PATH."""
+    install_project_hooks(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("cat", "sh"):
+        found = shutil.which(name)
+        assert found is not None
+        (bin_dir / name).symlink_to(found)
+    home = tmp_path / "shell-home"
+    home.mkdir()
+    payload = tmp_path / "payload.json"
+    payload.write_text("x" * 200_000, encoding="utf-8")
+
+    def run(line: str) -> tuple[subprocess.CompletedProcess[bytes], int]:
+        with payload.open("rb", buffering=0) as stdin:
+            result = subprocess.run(
+                [str(bin_dir / "sh"), "-c", line],
+                stdin=stdin,
+                capture_output=True,
+                env={
+                    "PATH": str(bin_dir),
+                    "HOME": str(home),
+                    "CLAUDE_PROJECT_DIR": str(tmp_path),
+                },
+                timeout=30,
+                check=False,
+            )
+            # The child shares this file offset, so it tells how much was read.
+            return result, payload.stat().st_size - stdin.tell()
+
+    return run
+
+
+@posix_only
+def test_shim_without_thirdeye_drains_stdin_and_succeeds(shell):
+    result, unread = shell(_command("thirdeye-claude-stop").removesuffix(" || true"))
+    assert (result.returncode, result.stdout, unread) == (0, b"", 0)
+
+
+@posix_only
+def test_shim_runs_the_hook_marked_as_a_project_hook(tmp_path, shell):
+    seen = tmp_path / "seen"
+    hook = tmp_path / "bin" / "thirdeye-claude-stop"
+    hook.write_text(
+        f"#!{shutil.which('sh')}\n"
+        f'echo "$THIRDEYE_CLAUDE_PROJECT" > "{seen}"\n'
+        "cat >/dev/null\necho noise\nexit 2\n",
+        encoding="utf-8",
+    )
+    hook.chmod(0o755)
+    result, unread = shell(_command("thirdeye-claude-stop").removesuffix(" || true"))
+    assert (result.returncode, result.stdout, unread) == (0, b"", 0)
+    assert seen.read_text(encoding="utf-8") == "1\n"
+
+
+@posix_only
+def test_crlf_shim_fails_but_the_scaffolded_command_does_not(tmp_path, shell):
+    shim = tmp_path / PROJECT_SHIM_REL
+    shim.write_bytes(shim.read_bytes().replace(b"\n", b"\r\n"))
+    command = _read(tmp_path / PROJECT_SETTINGS_REL)["hooks"]["Stop"][0]["hooks"][0]["command"]
+    assert command == _command("thirdeye-claude-stop")
+
+    assert shell(command.removesuffix(" || true"))[0].returncode != 0
+    result, _ = shell(command)
+    assert (result.returncode, result.stdout) == (0, b"")

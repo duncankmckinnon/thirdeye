@@ -20,7 +20,12 @@ from thirdeye.platforms.claude.cloud_sync import SyncResult
 
 SHIM = Path(".claude") / "hooks" / "thirdeye_hook.sh"
 SETTINGS = Path(".claude") / "settings.json"
-IGNORE_WARNING = "Warning: .claude/ is ignored by git in this repository"
+ATTRIBUTES = Path(".claude") / "hooks" / ".gitattributes"
+IGNORE_WARNING = (
+    "Warning: .claude/ is ignored by git in this repository; the hooks reach a cloud session only "
+    "if .claude/settings.json and the files in .claude/hooks/ are committed."
+)
+SUBDIRECTORY_WARNING = "is not the top of its git repository"
 
 
 class FakeTransport:
@@ -102,6 +107,9 @@ def test_init_and_remove(tmp_path: Path) -> None:
     assert (repo / SHIM).is_file()
     assert str(repo / SETTINGS) in result.output
     assert str(repo / SHIM) in result.output
+    assert str(repo / ATTRIBUTES) in result.output
+    for path in (SETTINGS, SHIM, ATTRIBUTES):
+        assert path.as_posix() in claude_cmd.CHECKLIST
     assert claude_cmd.CHECKLIST in result.output
     assert "THIRDEYE_LOGFIRE_TOKEN=<Logfire write token>" in result.output
     assert IGNORE_WARNING not in result.output
@@ -139,7 +147,7 @@ def test_bad_settings_exits_1(tmp_path: Path, command: str) -> None:
     assert (tmp_path / SETTINGS).read_text(encoding="utf-8") == "{not json"
 
 
-@pytest.mark.parametrize("ignore", [".claude/\n", ".claude/hooks/\n"])
+@pytest.mark.parametrize("ignore", [".claude/\n", ".claude/hooks/\n", ".gitattributes\n"])
 def test_init_warns_when_files_are_git_ignored(tmp_path: Path, ignore: str) -> None:
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
     (tmp_path / ".gitignore").write_text(ignore, encoding="utf-8")
@@ -157,6 +165,26 @@ def test_init_does_not_warn_when_files_are_not_ignored(tmp_path: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert IGNORE_WARNING not in result.output
+    assert SUBDIRECTORY_WARNING not in result.output
+
+
+def test_init_warns_below_the_top_of_a_repository(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    nested = tmp_path / "packages" / "app"
+    nested.mkdir(parents=True)
+
+    result = run("init", "--dir", str(nested))
+
+    assert result.exit_code == 0, result.output
+    assert (nested / SHIM).is_file()
+    assert result.stderr == (
+        f"Warning: {nested} is not the top of its git repository; "
+        "Claude Code reads hooks from the repository root.\n"
+    )
+
+
+def test_init_does_not_warn_outside_a_repository(tmp_path: Path) -> None:
+    assert run("init", "--dir", str(tmp_path)).stderr == ""
 
 
 def test_init_tolerates_missing_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

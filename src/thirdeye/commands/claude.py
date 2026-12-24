@@ -26,6 +26,7 @@ from thirdeye.platforms.claude.cloud_service import (
 )
 from thirdeye.platforms.claude.cloud_sync import SyncResult, read_sync_state, sync_once
 from thirdeye.platforms.claude.project_install import (
+    PROJECT_ATTRIBUTES_REL,
     PROJECT_SETTINGS_REL,
     PROJECT_SHIM_REL,
     ProjectSettingsError,
@@ -36,6 +37,7 @@ from thirdeye.platforms.claude.project_install import (
 from thirdeye.usage.errlog import log_capture_error
 
 CHECKLIST = """\
+Commit .claude/settings.json, .claude/hooks/thirdeye_hook.sh and .claude/hooks/.gitattributes.
 In your Claude Code cloud environment settings:
   1. Network access: allow the Logfire host for your region (for example logfire-us.pydantic.dev).
   2. Environment variables: THIRDEYE_LOGFIRE_TOKEN=<Logfire write token>
@@ -46,7 +48,7 @@ Only single-repo cloud sessions read these hooks."""
 
 _IGNORED_WARNING = (
     "Warning: .claude/ is ignored by git in this repository; the hooks reach a cloud session "
-    "only if .claude/settings.json and .claude/hooks/thirdeye_hook.sh are committed."
+    "only if .claude/settings.json and the files in .claude/hooks/ are committed."
 )
 _SINCE_RE = re.compile(r"(\d+)([dhm])")
 _SINCE_UNITS = {"d": "days", "h": "hours", "m": "minutes"}
@@ -69,7 +71,7 @@ def _scrub(text: str, *tokens: str | None) -> str:
 
 def _ignored_by_git(repo: Path) -> bool:
     """Whether git ignores a scaffolded file; false when that cannot be told."""
-    for path in (PROJECT_SETTINGS_REL, PROJECT_SHIM_REL):
+    for path in (PROJECT_SETTINGS_REL, PROJECT_SHIM_REL, PROJECT_ATTRIBUTES_REL):
         try:
             # ``-q`` accepts only one path at a time.
             result = subprocess.run(
@@ -84,6 +86,21 @@ def _ignored_by_git(repo: Path) -> bool:
         if result.returncode == 0:
             return True
     return False
+
+
+def _below_git_root(directory: Path) -> bool:
+    """Whether this is a subdirectory of a git work tree; false when that cannot be told."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--show-prefix"],
+            cwd=directory,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and bool(result.stdout.strip())
 
 
 def _summary(result: SyncResult) -> str:
@@ -126,6 +143,13 @@ def init(project_dir: Path | None) -> None:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"Wrote {written['settings']} ({written['added']} hook events added)")
     click.echo(f"Wrote {written['shim']}")
+    click.echo(f"Wrote {repo / PROJECT_ATTRIBUTES_REL}")
+    if _below_git_root(repo):
+        click.echo(
+            f"Warning: {repo.absolute()} is not the top of its git repository; "
+            "Claude Code reads hooks from the repository root.",
+            err=True,
+        )
     if _ignored_by_git(repo):
         click.echo(_IGNORED_WARNING, err=True)
     click.echo()
