@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
@@ -17,9 +18,16 @@ from typing import Any, Protocol
 from thirdeye import __version__
 from thirdeye.config import Config
 from thirdeye.otlp import OtlpExportError, check_status, display_url
+from thirdeye.usage.errlog import log_capture_error
 
 CHUNK_CHARS = 60_000
 ATTR_PREFIX = "thirdeye.raw."
+# In a session directory, how far its events have been shipped and as what source.
+SHIP_CURSOR_NAME = "cloud_ship.json"
+
+# Raised when older versions could not read, or would misread, what is sent.
+_FORMAT_VERSION = 1
+_VERSION_KEY = f"{ATTR_PREFIX}v"
 
 _PLATFORM = "claude"
 _MESSAGE = "thirdeye raw"
@@ -36,6 +44,14 @@ _FETCH_ORDER = ("session_id", "source", "kind", "seq", "part")
 _KINDS = frozenset({"event", "usage", "meta"})
 _INT_FIELDS = frozenset({"seq", "part", "parts"})
 _REQUIRED = frozenset({"kind", "session_id", "source", "body"}) | _INT_FIELDS
+
+# Why a fetched row was dropped: the phase it is logged under, and the message.
+_UNREADABLE = "claude_cloud_fetch"
+_NEWER_VERSION = "claude_cloud_fetch_version"
+_DROPPED_MESSAGES = {
+    _UNREADABLE: "dropped {} fetched rows that could not be read",
+    _NEWER_VERSION: "skipped {} records sent by a newer thirdeye; upgrade thirdeye to read them",
+}
 
 # Set by tests; otherwise imported on first fetch, since logfire is optional and
 # costly to import in a hook.
@@ -59,11 +75,16 @@ class RawRecord:
     platform: str = _PLATFORM
 
     def attributes(self) -> dict[str, Any]:
-        return {ATTR_PREFIX + f.name: getattr(self, f.name) for f in fields(self)}
+        values = {ATTR_PREFIX + f.name: getattr(self, f.name) for f in fields(self)}
+        return {_VERSION_KEY: _FORMAT_VERSION, **values}
 
     @classmethod
     def from_attributes(cls, attrs: Mapping[str, Any]) -> RawRecord | None:
-        """The record ``attributes()`` described, or None if malformed."""
+        """The record ``attributes()`` described, or None if malformed or of a newer version."""
+        # Records sent before there was a version are of the first.
+        version = attrs.get(_VERSION_KEY, 1)
+        if type(version) is not int or not 1 <= version <= _FORMAT_VERSION:
+            return None
         values: dict[str, Any] = {}
         for f in fields(cls):
             key = ATTR_PREFIX + f.name
@@ -264,6 +285,7 @@ class LogfireTransport:
         )
         page = max(1, min(limit, _MAX_PAGE_ROWS))
         fetched: list[Fetched] = []
+        dropped: Counter[str] = Counter()
         offset = 0
         with client_class(read_token=read_token) as client:
             while True:
@@ -274,10 +296,23 @@ class LogfireTransport:
                 offset += len(rows)
                 if offset > _MAX_FETCH_ROWS:
                     raise RuntimeError(f"more than {_MAX_FETCH_ROWS} rows to fetch; narrow `after`")
-                fetched += [f for row in rows if (f := _parse_row(row)) is not None]
+                for row in rows:
+                    parsed = _parse_row(row)
+                    if isinstance(parsed, Fetched):
+                        fetched.append(parsed)
+                    else:
+                        dropped[parsed] += 1
                 # Judged on the rows read, including any that did not parse.
                 if len(rows) < page:
-                    return fetched
+                    break
+        for phase, count in dropped.items():
+            log_capture_error(
+                thirdeye_home=self._config.root,
+                phase=phase,
+                message=_DROPPED_MESSAGES[phase].format(count),
+                platform=_PLATFORM,
+            )
+        return fetched
 
 
 def _batches(records: Sequence[RawRecord]) -> Iterator[list[RawRecord]]:
@@ -347,19 +382,23 @@ def _sql_string(value: str) -> str:
     return f"'{escaped}'"
 
 
-def _parse_row(row: Mapping[str, Any]) -> Fetched | None:
+def _parse_row(row: Mapping[str, Any]) -> Fetched | str:
+    """The row's record, or the phase to log it under if it has none."""
     try:
         attrs = row["attributes"]
         if isinstance(attrs, str):
             attrs = json.loads(attrs)
+        if not isinstance(attrs, Mapping):
+            return _UNREADABLE
+        version = attrs.get(_VERSION_KEY)
+        if type(version) is int and version > _FORMAT_VERSION:
+            return _NEWER_VERSION
         received_at = datetime.fromisoformat(row["start_timestamp"])
     except (KeyError, TypeError, ValueError):
-        return None
-    if not isinstance(attrs, Mapping):
-        return None
+        return _UNREADABLE
     record = RawRecord.from_attributes(attrs)
     if record is None:
-        return None
+        return _UNREADABLE
     if received_at.tzinfo is None:
         received_at = received_at.replace(tzinfo=UTC)
     return Fetched(record, received_at.astimezone(UTC))

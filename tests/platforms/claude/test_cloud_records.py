@@ -77,6 +77,16 @@ def test_attributes_round_trip_and_reject_malformed():
     assert RawRecord.from_attributes({**attrs, "thirdeye.raw.part": 1}) is None
 
 
+def test_attributes_carry_the_format_version():
+    record = _one()
+    attrs = record.attributes()
+    assert attrs["thirdeye.raw.v"] == 1
+    unversioned = {k: v for k, v in attrs.items() if k != "thirdeye.raw.v"}
+    assert RawRecord.from_attributes(unversioned) == record
+    for version in (2, 0, "1", True):
+        assert RawRecord.from_attributes({**attrs, "thirdeye.raw.v": version}) is None
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -372,6 +382,40 @@ def test_logfire_fetch_parses_rows_and_drops_bad_ones(tmp_path, monkeypatch):
         " attributes->>'thirdeye.raw.seq', attributes->>'thirdeye.raw.part'"
         " LIMIT 7 OFFSET 0"
     )
+
+
+def _logged(tmp_path):
+    log = tmp_path / "logs" / "usage-errors.jsonl"
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def test_logfire_fetch_logs_dropped_rows_once_per_fetch(tmp_path, monkeypatch, capsys):
+    rows = _rows(9)
+    rows[0] = {"start_timestamp": "yesterday", "attributes": {"note": "private content"}}
+    rows[5]["attributes"] = "private content"
+    for row in (rows[2], rows[3], rows[8]):
+        # A newer format may change any other field.
+        row["attributes"] = {"thirdeye.raw.v": 2, "thirdeye.raw.body": "private content"}
+    _fake_query_client(monkeypatch, rows)
+
+    fetched = _reading_transport(tmp_path).fetch(after=datetime(2026, 1, 1, tzinfo=UTC), limit=4)
+
+    assert [f.record.seq for f in fetched] == [1, 4, 6, 7]
+    entries = {entry["phase"]: entry for entry in _logged(tmp_path)}
+    assert len(_logged(tmp_path)) == 2
+    assert "2 " in entries["claude_cloud_fetch"]["message"]
+    assert "3 " in entries["claude_cloud_fetch_version"]["message"]
+    assert "upgrade" in entries["claude_cloud_fetch_version"]["message"]
+    assert "private content" not in json.dumps(entries)
+    assert capsys.readouterr() == ("", "")
+
+
+def test_logfire_fetch_logs_nothing_when_every_row_parses(tmp_path, monkeypatch):
+    _fake_query_client(monkeypatch, _rows(3))
+    _reading_transport(tmp_path).fetch(after=datetime(2026, 1, 1, tzinfo=UTC))
+    assert _logged(tmp_path) == []
 
 
 def test_logfire_fetch_reads_a_naive_timestamp_as_utc(tmp_path, monkeypatch):

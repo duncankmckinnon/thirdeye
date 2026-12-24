@@ -24,6 +24,7 @@ from thirdeye.otel_export import _sync_timeout_s
 from thirdeye.paths import meta_path
 from thirdeye.platforms.claude.cloud import OWNER_ENV, is_cloud
 from thirdeye.platforms.claude.cloud_records import (
+    SHIP_CURSOR_NAME,
     LogfireTransport,
     RawRecord,
     RawTransport,
@@ -33,8 +34,6 @@ from thirdeye.reader import SessionReader
 from thirdeye.tags import TagStore
 from thirdeye.usage.errlog import log_capture_error
 from thirdeye.usage.store import UsageStore
-
-SHIP_CURSOR_NAME = "cloud_ship.json"
 
 _LOCK_NAME = "cloud_ship.lock"
 _LOCK_TIMEOUT_S = 2.0
@@ -93,9 +92,15 @@ def ship_raw(
             deadline = clock() + budget_s
             cursor = read_cursor(session_dir_)
             owner = env.get(OWNER_ENV, "")
+            saved = False
             for records, advance in _pending(config, session_dir_, session_id, cursor, owner):
                 if clock() >= deadline:
                     break
+                if not saved:
+                    # Records can arrive without this VM being told so. Sent again
+                    # as another source, they would be replayed twice.
+                    _write_cursor(session_dir_, cursor)
+                    saved = True
                 transport.send(records)
                 sent += len(records)
                 cursor.update(advance)

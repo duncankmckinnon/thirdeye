@@ -163,11 +163,44 @@ def test_failed_send_keeps_cursor(config: Config, sd: Path, fake: FakeTransport)
     fake.fail = True
 
     assert _ship(config, sd, fake) == 0
-    assert not (sd / "cloud_ship.json").exists()
+    assert _cursor_on_disk(sd) == (False, 0, 0)
+    source = read_cursor(sd)["source"]
     assert [e["phase"] for e in _errors(config)] == ["claude_cloud_ship"]
 
     fake.fail = False
     assert _ship(config, sd, fake) == 4
+    assert {r.source for r in _records(fake)} == {source}
+
+
+def test_lost_response_does_not_start_a_second_source(config: Config, sd: Path) -> None:
+    """The records arrived, but the VM was never told so."""
+
+    class LostResponse(FakeTransport):
+        def send(self, records: Sequence[RawRecord]) -> None:
+            super().send(records)
+            raise RuntimeError("timed out")
+
+    _append(config, 2)
+    transport = LostResponse()
+    for _ in range(2):
+        assert _ship(config, sd, transport) == 0
+
+    assert len(transport.sent) == 2
+    assert len({r.source for r in _records(transport)}) == 1
+
+
+def test_nothing_is_sent_when_the_source_cannot_be_saved(
+    config: Config, sd: Path, fake: FakeTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*_args: object) -> None:
+        raise OSError("disk full")
+
+    _append(config)
+    monkeypatch.setattr(cloud_ship, "_write_cursor", full)
+
+    assert _ship(config, sd, fake) == 0
+    assert fake.sent == []
+    assert [e["message"] for e in _errors(config)] == ["disk full"]
 
 
 def test_noop_outside_cloud_or_without_logfire(
@@ -307,7 +340,7 @@ def test_backlog_ships_in_slices_advancing_the_cursor(config: Config, sd: Path) 
     assert [len(batch) for batch in transport.sent] == [1, 200, 200, 50]
     assert transport.sent[0][0].kind == "meta"
     assert [r.seq for batch in transport.sent[1:] for r in batch] == list(range(450))
-    assert transport.seen == [None, (True, 0, 0), (True, 200, 0), (True, 400, 0)]
+    assert transport.seen == [(False, 0, 0), (True, 0, 0), (True, 200, 0), (True, 400, 0)]
     assert _cursor_on_disk(sd) == (True, 450, 0)
 
 
