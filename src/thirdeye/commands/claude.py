@@ -1,0 +1,292 @@
+"""`thirdeye claude cloud`: capture Claude Code cloud sessions."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import re
+import subprocess
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import click
+
+from thirdeye._compat.locking import LockTimeout
+from thirdeye._compat.service import ServiceError
+from thirdeye.config import Config
+from thirdeye.platforms.claude.cloud_records import LogfireTransport
+from thirdeye.platforms.claude.cloud_service import (
+    DEFAULT_INTERVAL_S,
+    install_watch_service,
+    uninstall_watch_service,
+    watch,
+    watch_service_status,
+)
+from thirdeye.platforms.claude.cloud_sync import SyncResult, read_sync_state, sync_once
+from thirdeye.platforms.claude.project_install import (
+    PROJECT_SETTINGS_REL,
+    PROJECT_SHIM_REL,
+    ProjectSettingsError,
+    install_project_hooks,
+    project_hooks_status,
+    uninstall_project_hooks,
+)
+from thirdeye.usage.errlog import log_capture_error
+
+CHECKLIST = """\
+In your Claude Code cloud environment settings:
+  1. Network access: allow the Logfire host for your region (for example logfire-us.pydantic.dev).
+  2. Environment variables: THIRDEYE_LOGFIRE_TOKEN=<Logfire write token>
+     Anyone who can use this environment can read it; use a write-only token.
+  3. Optional, for shared Logfire projects: THIRDEYE_CLOUD_OWNER=<your name>
+Then on this machine:  thirdeye claude cloud enable
+Only single-repo cloud sessions read these hooks."""
+
+_IGNORED_WARNING = (
+    "Warning: .claude/ is ignored by git in this repository; the hooks reach a cloud session "
+    "only if .claude/settings.json and .claude/hooks/thirdeye_hook.sh are committed."
+)
+_SINCE_RE = re.compile(r"(\d+)([dhm])")
+_SINCE_UNITS = {"d": "days", "h": "hours", "m": "minutes"}
+
+_dir_option = click.option(
+    "--dir",
+    "project_dir",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="Repository to act on. Defaults to the current directory.",
+)
+
+
+def _scrub(text: str, *tokens: str | None) -> str:
+    """Remove tokens from text that came from somewhere else, such as an error."""
+    for token in tokens:
+        if token:
+            text = text.replace(token, "********")
+    return text
+
+
+def _ignored_by_git(repo: Path) -> bool:
+    """Whether git ignores a scaffolded file; false when that cannot be told."""
+    for path in (PROJECT_SETTINGS_REL, PROJECT_SHIM_REL):
+        try:
+            # ``-q`` accepts only one path at a time.
+            result = subprocess.run(
+                ["git", "check-ignore", "-q", path.as_posix()],
+                cwd=repo,
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if result.returncode == 0:
+            return True
+    return False
+
+
+def _summary(result: SyncResult) -> str:
+    return (
+        f"{result.sessions} sessions, {result.events} events, "
+        f"{result.usage_rows} usage rows, {result.gaps} gaps"
+    )
+
+
+def _parse_since(ctx: click.Context, param: click.Parameter, value: str | None) -> timedelta | None:
+    if value is None:
+        return None
+    match = _SINCE_RE.fullmatch(value)
+    if match:
+        with contextlib.suppress(OverflowError):
+            duration = timedelta(**{_SINCE_UNITS[match[2]]: int(match[1])})
+            # Also reject a duration that reaches back past the first date.
+            datetime.now(UTC) - duration
+            return duration
+    raise click.BadParameter("use a number of days, hours or minutes, such as 7d, 12h or 30m")
+
+
+@click.group(name="claude", help="Claude Code features beyond local tracing.")
+def claude_group() -> None:
+    pass
+
+
+@claude_group.group(name="cloud", help="Capture Claude Code cloud sessions through Logfire.")
+def cloud_group() -> None:
+    pass
+
+
+@cloud_group.command("init", help="Add thirdeye's hooks to a repository.")
+@_dir_option
+def init(project_dir: Path | None) -> None:
+    repo = project_dir or Path.cwd()
+    try:
+        written = install_project_hooks(repo)
+    except ProjectSettingsError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Wrote {written['settings']} ({written['added']} hook events added)")
+    click.echo(f"Wrote {written['shim']}")
+    if _ignored_by_git(repo):
+        click.echo(_IGNORED_WARNING, err=True)
+    click.echo()
+    click.echo(CHECKLIST)
+
+
+@cloud_group.command("remove", help="Remove thirdeye's hooks from a repository.")
+@_dir_option
+def remove(project_dir: Path | None) -> None:
+    try:
+        result = uninstall_project_hooks(project_dir or Path.cwd())
+    except ProjectSettingsError as exc:
+        raise click.ClickException(str(exc)) from exc
+    shim = "shim removed" if result["shim_removed"] else "no shim to remove"
+    click.echo(f"Removed {result['removed']} hook entries; {shim}")
+
+
+@cloud_group.command("enable", help="Save a read token and start the background watcher.")
+@click.option("--read-token", help="Logfire read token. Prompted for if none is saved.")
+@click.option("--owner", help="Only pull sessions sent with this THIRDEYE_CLOUD_OWNER.")
+@click.option(
+    "--interval",
+    type=float,
+    default=DEFAULT_INTERVAL_S,
+    show_default=True,
+    help="Seconds between passes.",
+)
+def enable(read_token: str | None, owner: str | None, interval: float) -> None:
+    config = Config.load()
+    persisted = config.persisted_logfire_settings()
+    token = (read_token or "").strip() or persisted.read_token
+    if not token:
+        token = click.prompt("Logfire read token", hide_input=True).strip()
+    if not token:
+        raise click.ClickException("a Logfire read token is required")
+    # The result holds the saved settings, without environment overrides, so
+    # the check below uses the token the watcher will use.
+    config = config.write_logfire_settings(replace(persisted, read_token=token))
+    try:
+        LogfireTransport(config).fetch(after=datetime.now(UTC) - timedelta(minutes=1), limit=1)
+    except Exception as exc:
+        raise click.ClickException(
+            f"could not query Logfire: {_scrub(str(exc), token)}. The watcher was not installed."
+        ) from None
+    try:
+        status = install_watch_service(config, interval=interval, owner=owner)
+    except (ServiceError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise click.ClickException(_scrub(str(exc), token)) from exc
+    click.echo(f"Cloud watcher enabled ({status.backend})")
+    if status.log_path:
+        click.echo(f"Watcher log: {status.log_path}")
+    if status.detail:
+        click.echo(status.detail)
+
+
+@cloud_group.command("disable", help="Stop and remove the background watcher.")
+@click.option("--clear-token", is_flag=True, help="Also remove the saved read token.")
+def disable(clear_token: bool) -> None:
+    config = Config.load()
+    try:
+        uninstall_watch_service(config)
+    except (ServiceError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo("Cloud watcher disabled")
+    if clear_token:
+        persisted = config.persisted_logfire_settings()
+        config.write_logfire_settings(replace(persisted, read_token=None))
+        click.echo("Removed the saved read token")
+
+
+@cloud_group.command("status", help="Show hooks, watcher and sync state.")
+@_dir_option
+@click.option("--json", "as_json", is_flag=True, help="Print JSON.")
+def status_command(project_dir: Path | None, as_json: bool) -> None:
+    repo = project_dir or Path.cwd()
+    config = Config.load()
+    try:
+        project = project_hooks_status(repo)
+        service = watch_service_status(config)
+    except (ProjectSettingsError, ServiceError, OSError, subprocess.SubprocessError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    sync_state: dict[str, Any] = read_sync_state(config)
+    tokens = (config.logfire.read_token, config.persisted_logfire_settings().read_token)
+    if sync_state["last_error"] is not None:
+        sync_state["last_error"] = _scrub(str(sync_state["last_error"]), *tokens)
+    report = {
+        "project": {"dir": str(repo), **project},
+        "read_token": bool(config.logfire.read_token),
+        "service": {
+            "backend": service.backend,
+            "installed": service.installed,
+            "running": service.running,
+            "pid": service.pid,
+            "log_path": str(service.log_path) if service.log_path else None,
+            "detail": service.detail,
+        },
+        "sync": sync_state,
+    }
+    if as_json:
+        click.echo(json.dumps(report, indent=2))
+        return
+    hooks = "installed" if project["installed"] else "not installed"
+    state = "running" if service.running else "stopped"
+    watcher = f"{state} ({service.backend})" if service.installed else "not installed"
+    click.echo(f"project hooks : {hooks} ({project['events']} events) in {repo}")
+    click.echo(f"read token    : {'present' if report['read_token'] else 'missing'}")
+    click.echo(f"watcher       : {watcher}")
+    click.echo(f"last sync     : {sync_state['last_run'] or 'never'}")
+    click.echo(f"synced up to  : {sync_state['watermark'] or 'never'}")
+    click.echo(f"last error    : {sync_state['last_error'] or '(none)'}")
+
+
+@cloud_group.command("sync", help="Pull cloud sessions into the local store once.")
+@click.option("--owner", help="Only pull sessions sent with this THIRDEYE_CLOUD_OWNER.")
+@click.option(
+    "--since",
+    callback=_parse_since,
+    help="Fetch from this long ago, such as 7d, 12h or 30m, instead of continuing.",
+)
+def sync(owner: str | None, since: timedelta | None) -> None:
+    config = Config.load()
+    window: dict[str, datetime] = {} if since is None else {"since": datetime.now(UTC) - since}
+    try:
+        result = sync_once(config, LogfireTransport(config), owner=owner, **window)
+    except LockTimeout:
+        raise click.ClickException("another sync is running") from None
+    except Exception as exc:
+        raise click.ClickException(_scrub(str(exc), config.logfire.read_token)) from None
+    click.echo(_summary(result))
+
+
+@cloud_group.command("watch", help="Pull cloud sessions on an interval until interrupted.")
+@click.option(
+    "--interval",
+    type=float,
+    default=DEFAULT_INTERVAL_S,
+    show_default=True,
+    help="Seconds between passes.",
+)
+@click.option("--owner", help="Only pull sessions sent with this THIRDEYE_CLOUD_OWNER.")
+@click.option("--service", is_flag=True, help="Run quietly, as the background service does.")
+def watch_command(interval: float, owner: str | None, service: bool) -> None:
+    config = Config.load()
+
+    def on_pass(outcome: SyncResult | Exception) -> None:
+        # An exception from here would end the watcher.
+        with contextlib.suppress(Exception):
+            if isinstance(outcome, Exception):
+                log_capture_error(
+                    thirdeye_home=config.root,
+                    phase="claude_cloud_watch",
+                    error=outcome,
+                    platform="claude",
+                )
+                if not service:
+                    message = _scrub(str(outcome), config.logfire.read_token)
+                    click.echo(f"sync failed: {message}", err=True)
+            elif not service:
+                click.echo(_summary(outcome))
+
+    try:
+        watch(config, LogfireTransport(config), interval=interval, owner=owner, on_pass=on_pass)
+    except LockTimeout:
+        raise click.ClickException("another watcher is already running") from None
