@@ -70,7 +70,9 @@ import sys
 import time
 import warnings
 from collections import Counter
+from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from datetime import datetime
 from functools import lru_cache, wraps
@@ -332,6 +334,16 @@ def _start_span_with_id(
     if kind is not None:
         kwargs["kind"] = kind
     return tracer.start_span(name, **kwargs)
+
+
+@contextmanager
+def logfire_destination() -> Iterator[None]:
+    """Make Logfire the current destination, whatever this context was using."""
+    token = _destination.set(LOGFIRE)
+    try:
+        yield
+    finally:
+        _destination.reset(token)
 
 
 def _get_instance(config: Config, platform: str):

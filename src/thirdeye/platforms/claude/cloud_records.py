@@ -1,0 +1,198 @@
+"""The raw record a cloud session ships and a local watcher replays.
+
+A payload (an event, a usage row, session metadata) is serialised to JSON and
+cut into records small enough to travel as log attributes. A transport carries
+the records between the two machines; Logfire is the only one.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, fields
+from datetime import UTC, datetime
+from typing import Any, Protocol
+
+from thirdeye import otel_export
+from thirdeye.config import Config
+
+CHUNK_CHARS = 60_000
+ATTR_PREFIX = "thirdeye.raw."
+
+_PLATFORM = "claude"
+_MESSAGE = "thirdeye raw"
+_KINDS = frozenset({"event", "usage", "meta"})
+_INT_FIELDS = frozenset({"seq", "part", "parts"})
+_REQUIRED = frozenset({"kind", "session_id", "source", "body"}) | _INT_FIELDS
+
+# Set by tests; otherwise imported on first fetch, since logfire is optional and
+# costly to import in a hook.
+LogfireQueryClient: Any = None
+
+
+@dataclass(frozen=True)
+class RawRecord:
+    """One payload, or one chunk of it."""
+
+    kind: str  # "event" | "usage" | "meta"
+    session_id: str
+    source: str
+    seq: int  # 0 for meta
+    part: int
+    parts: int
+    body: str  # JSON text, or one chunk of it
+    t: str = ""  # event type; "" for usage/meta
+    ts: str = ""  # event timestamp; "" for usage/meta
+    owner: str = ""
+    platform: str = _PLATFORM
+
+    def attributes(self) -> dict[str, Any]:
+        return {ATTR_PREFIX + f.name: getattr(self, f.name) for f in fields(self)}
+
+    @classmethod
+    def from_attributes(cls, attrs: Mapping[str, Any]) -> RawRecord | None:
+        """The record ``attributes()`` described, or None if malformed."""
+        values: dict[str, Any] = {}
+        for f in fields(cls):
+            key = ATTR_PREFIX + f.name
+            if key not in attrs:
+                if f.name in _REQUIRED:
+                    return None
+                continue
+            value = attrs[key]
+            if type(value) is not (int if f.name in _INT_FIELDS else str):
+                return None
+            values[f.name] = value
+        record = cls(**values)
+        if record.kind not in _KINDS or record.seq < 0 or not 0 <= record.part < record.parts:
+            return None
+        return record
+
+
+def split_record(
+    *,
+    kind: str,
+    session_id: str,
+    source: str,
+    seq: int,
+    payload: Any,
+    t: str = "",
+    ts: str = "",
+    owner: str = "",
+) -> list[RawRecord]:
+    """Serialise ``payload`` into as many records as its size needs."""
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    chunks = [text[i : i + CHUNK_CHARS] for i in range(0, len(text), CHUNK_CHARS)]
+    return [
+        RawRecord(
+            kind=kind,
+            session_id=session_id,
+            source=source,
+            seq=seq,
+            part=part,
+            parts=len(chunks),
+            body=chunk,
+            t=t,
+            ts=ts,
+            owner=owner,
+        )
+        for part, chunk in enumerate(chunks)
+    ]
+
+
+def join_records(records: Iterable[RawRecord]) -> Any | None:
+    """The payload of one record group, or None unless it is complete.
+
+    A part delivered twice counts once. Records that disagree, about a part's
+    body or about which payload they belong to, yield None.
+    """
+    bodies: dict[int, str] = {}
+    groups = set()
+    for record in records:
+        groups.add((record.kind, record.session_id, record.source, record.seq, record.parts))
+        if bodies.setdefault(record.part, record.body) != record.body:
+            return None
+    if len(groups) != 1:
+        return None
+    parts = next(iter(groups))[-1]
+    if sorted(bodies) != list(range(parts)):
+        return None
+    try:
+        return json.loads("".join(bodies[part] for part in range(parts)))
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class Fetched:
+    record: RawRecord
+    received_at: datetime  # the backend's timestamp for the record (UTC)
+
+
+class RawTransport(Protocol):
+    def send(self, records: Sequence[RawRecord]) -> None:
+        """Deliver ``records``, raising on failure."""
+
+    def fetch(
+        self, *, after: datetime, owner: str | None = None, limit: int = 10_000
+    ) -> list[Fetched]:
+        """Records received since ``after``, oldest first."""
+
+
+class LogfireTransport:
+    """Records as Logfire logs: written with the SDK, read with the query API."""
+
+    def __init__(self, config: Config, *, timeout_s: float = 3.0) -> None:
+        self._config = config
+        self._timeout_s = timeout_s
+
+    def send(self, records: Sequence[RawRecord]) -> None:
+        with otel_export.logfire_destination():
+            instance = otel_export._get_instance(self._config, _PLATFORM)
+        if instance is None:
+            raise RuntimeError("Logfire export is not available")
+        for record in records:
+            instance.info(_MESSAGE, **record.attributes())
+        if instance.force_flush(timeout_millis=int(self._timeout_s * 1000)) is False:
+            raise RuntimeError("raw records were not flushed")
+
+    def fetch(
+        self, *, after: datetime, owner: str | None = None, limit: int = 10_000
+    ) -> list[Fetched]:
+        read_token = self._config.logfire.read_token
+        if not read_token:
+            raise RuntimeError("no Logfire read token")
+        client_class = LogfireQueryClient
+        if client_class is None:
+            from logfire.query_client import LogfireQueryClient as client_class
+
+        where = f"attributes->>'{ATTR_PREFIX}platform' = {_sql_string(_PLATFORM)}"
+        if owner is not None:
+            where += f" AND attributes->>'{ATTR_PREFIX}owner' = {_sql_string(owner)}"
+        sql = f"SELECT start_timestamp, attributes FROM records WHERE {where} ORDER BY start_timestamp"
+        with client_class(read_token=read_token) as client:
+            result = client.query_json_rows(sql, min_timestamp=after, limit=limit)
+        return [fetched for row in result["rows"] if (fetched := _parse_row(row)) is not None]
+
+
+def _sql_string(value: str) -> str:
+    escaped = value.replace("'", "''")
+    return f"'{escaped}'"
+
+
+def _parse_row(row: Mapping[str, Any]) -> Fetched | None:
+    try:
+        attrs = row["attributes"]
+        if isinstance(attrs, str):
+            attrs = json.loads(attrs)
+        received_at = datetime.fromisoformat(row["start_timestamp"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not isinstance(attrs, Mapping):
+        return None
+    record = RawRecord.from_attributes(attrs)
+    if record is None:
+        return None
+    if received_at.tzinfo is None:
+        received_at = received_at.replace(tzinfo=UTC)
+    return Fetched(record, received_at.astimezone(UTC))
