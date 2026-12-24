@@ -186,8 +186,8 @@ def test_enable_saves_token_checks_and_installs(
     [fake] = transport.instances
     [fetch] = fake.fetches
     assert fake.config.logfire.read_token == "rt-secret"
-    assert fetch["limit"] == 1
-    assert before - timedelta(minutes=1) <= fetch["after"] <= datetime.now(UTC)
+    assert list(fetch) == ["after"]
+    assert before <= fetch["after"] <= datetime.now(UTC)
     assert services.installs == [{"interval": 30.0, "owner": "dm"}]
     assert "rt-secret" not in result.output
 
@@ -323,6 +323,7 @@ def test_status_text(tmp_path: Path) -> None:
     assert "read token    : missing" in result.output
     assert "watcher       : not installed" in result.output
     assert "last sync     : never" in result.output
+    assert "synced up to  : never (no owner filter)" in result.output
 
 
 # -- sync -------------------------------------------------------------------

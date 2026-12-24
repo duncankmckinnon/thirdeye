@@ -165,7 +165,9 @@ def enable(read_token: str | None, owner: str | None, interval: float) -> None:
     # the check below uses the token the watcher will use.
     config = config.write_logfire_settings(replace(persisted, read_token=token))
     try:
-        LogfireTransport(config).fetch(after=datetime.now(UTC) - timedelta(minutes=1), limit=1)
+        # Nothing has arrived since now, so this is one query. ``limit`` would
+        # only set the page size.
+        LogfireTransport(config).fetch(after=datetime.now(UTC))
     except Exception as exc:
         raise click.ClickException(
             f"could not query Logfire: {_scrub(str(exc), token)}. The watcher was not installed."
@@ -234,7 +236,7 @@ def status_command(project_dir: Path | None, as_json: bool) -> None:
     click.echo(f"read token    : {'present' if report['read_token'] else 'missing'}")
     click.echo(f"watcher       : {watcher}")
     click.echo(f"last sync     : {sync_state['last_run'] or 'never'}")
-    click.echo(f"synced up to  : {sync_state['watermark'] or 'never'}")
+    click.echo(f"synced up to  : {sync_state['watermark'] or 'never'} (no owner filter)")
     click.echo(f"last error    : {sync_state['last_error'] or '(none)'}")
 
 
