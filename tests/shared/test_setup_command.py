@@ -132,7 +132,8 @@ def test_setup_installs_only_new_skills(monkeypatch: pytest.MonkeyPatch) -> None
 
     assert result.exit_code == 0, result.output
     assert "already installed" not in result.output
-    assert "Skills: installed 4 new" in result.output
+    new = len(skill._list_bundled_skills()) - 1
+    assert f"Skills: installed {new} new" in result.output
     assert "Installed" in existing
 
 

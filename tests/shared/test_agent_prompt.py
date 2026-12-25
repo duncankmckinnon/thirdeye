@@ -23,8 +23,8 @@ def test_task_appears_at_end():
     assert result.endswith("TASK:\nmy task here")
 
 
-def test_default_skills_excludes_logfire_skill():
-    assert set(DEFAULT_SKILLS) == VALID_SKILLS - {"thirdeye-logfire"}
+def test_default_skills_exclude_the_setup_skills():
+    assert set(DEFAULT_SKILLS) == VALID_SKILLS - {"thirdeye-logfire", "thirdeye-cloud-setup"}
 
 
 def test_default_prompt_contains_all_skills():
@@ -91,6 +91,7 @@ def test_valid_skills_set_contains_expected_names():
     assert "thirdeye-evals" in VALID_SKILLS
     assert "thirdeye-filter" in VALID_SKILLS
     assert "thirdeye-logfire" in VALID_SKILLS
+    assert "thirdeye-cloud-setup" in VALID_SKILLS
 
 
 def test_all_valid_skills_load_without_error():

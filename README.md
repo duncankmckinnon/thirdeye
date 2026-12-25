@@ -213,6 +213,7 @@ Give your coding agents direct access to their own flight recorder:
 | **`thirdeye-review`** | Audit sessions for bottlenecks or token waste and suggest concrete improvements. |
 | **`thirdeye-filter`** | Translate natural-language UI queries into structured session and search filters. |
 | **`thirdeye-logfire`** | Configure, verify, and troubleshoot live Logfire export and MCP access. |
+| **`thirdeye-cloud-setup`** | Walk through capture setup for cloud agents on any supported platform. |
 
 ```bash
 thirdeye skills list   # inspect bundled skills and installation targets

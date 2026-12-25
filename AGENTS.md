@@ -77,6 +77,7 @@ tool-span conventions when changing turn or span data.
 - `thirdeye-review` — find agent inefficiencies and suggest improvements.
 - `thirdeye-filter` — translate UI Ask requests into structured filters.
 - `thirdeye-logfire` — configure and troubleshoot thirdeye's Logfire export.
+- `thirdeye-cloud-setup` — set up capture for cloud agents, step by step.
 
 Keep each skill narrowly scoped, make its trigger and safety boundaries clear,
 and update `pyproject.toml` package-data entries when adding packaged skill
