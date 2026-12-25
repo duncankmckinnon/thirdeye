@@ -12,7 +12,6 @@ import io
 import json
 import os
 import sys
-import tempfile
 import threading
 from collections.abc import Iterator, Sequence
 from pathlib import Path
@@ -130,17 +129,7 @@ def _subagent_stops_path(sd: Path) -> Path:
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(data))
-            fh.flush()
-            os.fsync(fh.fileno())
-        fsops.replace(tmp_name, path)
-    except BaseException:
-        fsops.unlink(Path(tmp_name), missing_ok=True)
-        raise
+    fsops.atomic_write_text(path, json.dumps(data), prefix=f"{path.name}.")
 
 
 @contextlib.contextmanager

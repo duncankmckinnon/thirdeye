@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -164,16 +163,7 @@ def configured_vscode_otel_outfile(config: Config, *, variant: str = "Code") -> 
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".vscode.", suffix=".tmp", dir=str(path.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
-        fsops.replace(tmp, path)
-    except BaseException:
-        fsops.unlink(tmp, missing_ok=True)
-        raise
+    fsops.atomic_write_text(path, text, prefix=".vscode.", fsync=False)
 
 
 def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:

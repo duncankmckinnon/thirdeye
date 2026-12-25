@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import json
-import os
 import re
-import tempfile
 import time
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -49,17 +47,8 @@ def _load_ingest_state(root: Path) -> dict[str, Any]:
 
 
 def _save_ingest_state(root: Path, state: dict[str, Any]) -> None:
-    path = _ingest_state_path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".otel_state.", suffix=".tmp", dir=str(path.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(json.dumps(state, indent=2, sort_keys=True) + "\n")
-        fsops.replace(tmp, path)
-    except BaseException:
-        fsops.unlink(tmp, missing_ok=True)
-        raise
+    text = json.dumps(state, indent=2, sort_keys=True) + "\n"
+    fsops.atomic_write_text(_ingest_state_path(root), text, prefix=".otel_state.", fsync=False)
 
 
 def read_otel_jsonl_lines(

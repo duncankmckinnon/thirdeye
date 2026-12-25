@@ -17,6 +17,7 @@ present and intact a millisecond later.
 from __future__ import annotations
 
 import os
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -95,3 +96,49 @@ def read_text(path: Path | str, *, encoding: str = "utf-8") -> str:
     if IS_WINDOWS:
         return _with_windows_retry(lambda: path.read_text(encoding=encoding))
     return path.read_text(encoding=encoding)
+
+
+def atomic_write_text(
+    path: Path | str,
+    content: str,
+    *,
+    newline: str = "\n",
+    mode: int | None = None,
+    prefix: str | None = None,
+    fsync: bool = True,
+    sync_dir: bool = False,
+) -> None:
+    """Publish ``content`` at ``path`` as UTF-8 through a sibling temp file and :func:`replace`.
+
+    Readers see the old file or the new one, never a partial one, and a failed
+    write removes the temp file and leaves the old file alone. Missing parent
+    directories are created.
+
+    ``mode`` is applied best-effort on POSIX and ignored on Windows; without it
+    the file keeps the owner-only permissions of ``mkstemp``. ``prefix`` names
+    the temp file (default ``.<name>.``). ``fsync`` flushes the contents before
+    the swap, and ``sync_dir`` also syncs the directory entry after it.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=path.parent, prefix=f".{path.name}." if prefix is None else prefix, suffix=".tmp"
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as handle:
+            handle.write(content)
+            if fsync:
+                handle.flush()
+                os.fsync(handle.fileno())
+        if mode is not None and not IS_WINDOWS:
+            try:
+                os.chmod(tmp_path, mode)
+            except OSError:
+                pass
+        replace(tmp_path, path)
+        if sync_dir:
+            sync_directory(path.parent)
+    except BaseException:
+        unlink(tmp_path, missing_ok=True)
+        raise

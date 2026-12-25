@@ -2,11 +2,15 @@
 
 Supports macOS ``launchd`` LaunchAgents, Linux ``systemd --user`` services
 (with a detached background-process fallback when user systemd is unavailable),
-and Windows Task Scheduler ``ONLOGON`` tasks.
+and Windows Task Scheduler ``ONLOGON`` tasks. :class:`Watcher` builds on these
+for the long-running ``watch --service`` commands, adding a PID file and a
+single-instance lock per ``THIRDEYE_HOME``.
 """
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import os
 import plistlib
@@ -14,12 +18,13 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
-from dataclasses import dataclass, field
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from thirdeye._compat import IS_WINDOWS, fsops, proc
+from thirdeye._compat.locking import LockMode, locked
 
 _BACKENDS = frozenset({"launchd", "systemd", "schtasks", "detached"})
 
@@ -113,33 +118,6 @@ def _run_cmd(argv: list[str], *, timeout_s: float = 15.0) -> subprocess.Complete
     return subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s, check=False)
 
 
-def _write_atomic_text(
-    path: Path,
-    content: str,
-    *,
-    newline: str = "\n",
-    mode: int | None = None,
-) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if mode is not None and not IS_WINDOWS:
-            try:
-                os.chmod(tmp_path, mode)
-            except OSError:
-                pass
-        fsops.replace(tmp_path, path)
-        fsops.sync_directory(path.parent)
-    except BaseException:
-        fsops.unlink(tmp_path, missing_ok=True)
-        raise
-
-
 def _pid_file_path(spec: ServiceSpec) -> Path:
     return spec.state_dir / f"{spec.name}.pid"
 
@@ -207,7 +185,7 @@ def _install_launchd(spec: ServiceSpec) -> ServiceStatus:
     spec.log_path.parent.mkdir(parents=True, exist_ok=True)
     spec.state_dir.mkdir(parents=True, exist_ok=True)
     plist_path = _launchd_plist_path(spec)
-    _write_atomic_text(plist_path, _render_launchd_plist(spec), newline="\n", mode=0o644)
+    fsops.atomic_write_text(plist_path, _render_launchd_plist(spec), mode=0o644, sync_dir=True)
 
     domain = _launchd_domain()
     _run_cmd(["launchctl", "bootout", f"{domain}/{spec.label}"])
@@ -337,7 +315,7 @@ def _install_systemd(spec: ServiceSpec) -> ServiceStatus:
     spec.log_path.parent.mkdir(parents=True, exist_ok=True)
     spec.state_dir.mkdir(parents=True, exist_ok=True)
     unit_path = _systemd_unit_path(spec)
-    _write_atomic_text(unit_path, _render_systemd_unit(spec), newline="\n", mode=0o644)
+    fsops.atomic_write_text(unit_path, _render_systemd_unit(spec), mode=0o644, sync_dir=True)
 
     unit_name = f"{spec.name}.service"
     reload_res = _run_cmd(["systemctl", "--user", "daemon-reload"])
@@ -443,7 +421,9 @@ def _install_schtasks(spec: ServiceSpec) -> ServiceStatus:
     spec.log_path.parent.mkdir(parents=True, exist_ok=True)
     spec.state_dir.mkdir(parents=True, exist_ok=True)
     wrapper_path = _schtasks_wrapper_path(spec)
-    _write_atomic_text(wrapper_path, _render_schtasks_wrapper(spec), newline="\r\n")
+    fsops.atomic_write_text(
+        wrapper_path, _render_schtasks_wrapper(spec), newline="\r\n", sync_dir=True
+    )
 
     create_res = _run_cmd(
         [
@@ -554,7 +534,7 @@ def _install_detached(spec: ServiceSpec) -> ServiceStatus:
         "argv": list(spec.argv),
         "log_path": str(spec.log_path),
     }
-    _write_atomic_text(meta_path, json.dumps(meta_payload, indent=2) + "\n", newline="\n")
+    fsops.atomic_write_text(meta_path, json.dumps(meta_payload, indent=2) + "\n", sync_dir=True)
     running = proc.pid_alive(child.pid)
     return ServiceStatus(
         backend="detached",
@@ -650,3 +630,101 @@ def service_status(spec: ServiceSpec, *, backend: str | None = None) -> ServiceS
     if resolved == "schtasks":
         return _status_schtasks(spec)
     return _status_detached(spec)
+
+
+# --- watchers ---
+
+
+@dataclass(frozen=True)
+class Watcher:
+    """A background ``watch --service`` command that runs once per ``THIRDEYE_HOME``.
+
+    The service name and label carry a digest of ``root`` unless it is the
+    default home, so watchers for different homes can be installed together.
+    """
+
+    root: Path
+    base_name: str
+    base_label: str
+    description: str
+    lock_filename: str
+    pid_filename: str
+    log_filename: str
+
+    @property
+    def state_dir(self) -> Path:
+        return self.root / "state"
+
+    @property
+    def lock_path(self) -> Path:
+        return self.state_dir / self.lock_filename
+
+    @property
+    def pid_path(self) -> Path:
+        return self.state_dir / self.pid_filename
+
+    @property
+    def log_path(self) -> Path:
+        return self.root / "logs" / self.log_filename
+
+    def service_ids(self) -> tuple[str, str]:
+        """Return the service name and label for this home."""
+        default_home = (Path.home() / ".thirdeye").resolve()
+        resolved = Path(self.root).expanduser().resolve()
+        if resolved == default_home:
+            return self.base_name, self.base_label
+        digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:8]
+        return f"{self.base_name}-{digest}", f"{self.base_label}.{digest}"
+
+    def build_spec(self, *subargs: str, extra_env: Mapping[str, str] | None = None) -> ServiceSpec:
+        """Describe a service that runs ``thirdeye <subargs>``."""
+        name, label = self.service_ids()
+        argv = resolve_thirdeye_argv(*subargs)
+        return ServiceSpec(
+            name=name,
+            label=label,
+            description=self.description,
+            argv=argv,
+            env={**build_service_env(self.root, argv[0]), **(extra_env or {})},
+            log_path=self.log_path,
+            state_dir=self.state_dir,
+        )
+
+    def install(self, spec: ServiceSpec) -> ServiceStatus:
+        """Install and start ``spec``."""
+        return self._with_live_pid(install_service(spec))
+
+    def uninstall(self, spec: ServiceSpec) -> None:
+        """Stop and remove ``spec``, and drop its PID file unless that process still runs."""
+        uninstall_service(spec)
+        pid = _read_pid_value(self.pid_path)
+        if pid is None or not proc.pid_alive(pid):
+            fsops.unlink(self.pid_path, missing_ok=True)
+
+    def status(self, spec: ServiceSpec) -> ServiceStatus:
+        """Return the OS service status, completed from the PID file."""
+        return self._with_live_pid(service_status(spec))
+
+    def _with_live_pid(self, status: ServiceStatus) -> ServiceStatus:
+        if status.pid is not None:
+            return status
+        pid = _read_pid_value(self.pid_path)
+        if pid is not None and proc.pid_alive(pid):
+            return replace(status, pid=pid, running=True)
+        return status
+
+    @contextlib.contextmanager
+    def instance_lock(self) -> Iterator[None]:
+        """Hold the single-instance lock and publish this process's PID.
+
+        Raises :class:`~thirdeye._compat.locking.LockTimeout` at once if another
+        watcher holds it.
+        """
+        my_pid = os.getpid()
+        with locked(self.lock_path, mode=LockMode.EXCLUSIVE, timeout=0.0):
+            fsops.atomic_write_text(self.pid_path, f"{my_pid}\n")
+            try:
+                yield
+            finally:
+                if _read_pid_value(self.pid_path) == my_pid:
+                    fsops.unlink(self.pid_path, missing_ok=True)

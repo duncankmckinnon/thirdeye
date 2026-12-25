@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -294,18 +292,9 @@ def _write_usage_index(directory: Path, usage_index: dict[str, Any]) -> None:
     while the projection index supplies replacement semantics.
     """
     path = usage_jsonl_path(directory)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
-            stream.write(_sidecar_payload(usage_index))
-            stream.flush()
-            os.fsync(stream.fileno())
-        fsops.replace(temporary, path)
-        fsops.sync_directory(path.parent)
-    except BaseException:
-        fsops.unlink(Path(temporary), missing_ok=True)
-        raise
+    fsops.atomic_write_text(
+        path, _sidecar_payload(usage_index), prefix=f"{path.name}.", sync_dir=True
+    )
 
 
 def _invalidate_usage_index(config: Config, stored_session_id: str, directory: Path) -> None:
