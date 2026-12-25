@@ -159,6 +159,8 @@ thirdeye claude cloud setup-script   # prints the script; notes go to stderr
 
 It installs thirdeye in the VM and adds the hooks there, so nothing is committed to the repositories. A repository that also has the hooks is still recorded once.
 
+See the [Claude Code cloud guide](docs/claude-cloud.md), or let an agent walk you through it with the `thirdeye-cloud-setup` skill.
+
 ---
 
 ## Live Observability with Pydantic Logfire
