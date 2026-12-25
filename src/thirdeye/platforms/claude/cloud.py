@@ -12,11 +12,13 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from thirdeye.platforms.claude.install import ClaudePlatform
+from thirdeye.platforms.claude.project_install import project_hook_scripts
 
 REMOTE_ENV = "CLAUDE_CODE_REMOTE"
 REMOTE_SESSION_ENV = "CLAUDE_CODE_REMOTE_SESSION_ID"
 PROJECT_ENV = "THIRDEYE_CLAUDE_PROJECT"
 OWNER_ENV = "THIRDEYE_CLOUD_OWNER"
+PROJECT_DIR_ENV = "CLAUDE_PROJECT_DIR"
 CLOUD_TAG = "cloud"
 
 _TRUTHY = frozenset({"1", "true", "yes"})
@@ -50,3 +52,22 @@ def should_skip_project_hook(
     if env.get(PROJECT_ENV) != "1" or is_cloud(env):
         return False
     return script in ClaudePlatform(user_settings).installed_scripts()
+
+
+def should_skip_user_hook(script: str, env: Mapping[str, str] | None = None) -> bool:
+    """True for a user-level hook in a cloud VM whose repository runs the same hook.
+
+    A VM can have user-level hooks from the environment's setup script as well
+    as the repository's. The repository's are the ones Claude Code is documented
+    to run there, so they record and the user-level one stands down.
+    """
+    env = os.environ if env is None else env
+    project_dir = env.get(PROJECT_DIR_ENV)
+    if env.get(PROJECT_ENV) == "1" or not is_cloud(env) or not project_dir:
+        return False
+    return script in project_hook_scripts(Path(project_dir))
+
+
+def should_stand_down(script: str, env: Mapping[str, str] | None = None) -> bool:
+    """Whether another thirdeye hook records this event, so this one must not."""
+    return should_skip_project_hook(script, env) or should_skip_user_hook(script, env)

@@ -95,6 +95,7 @@ def test_skills_flag_lists_builtins_and_exits():
     for name in DEFAULT_SKILLS:
         assert name in result.output
     assert "thirdeye-logfire" not in result.output
+    assert "thirdeye-cloud-setup" not in result.output
 
 
 def test_skills_flag_does_not_require_task():

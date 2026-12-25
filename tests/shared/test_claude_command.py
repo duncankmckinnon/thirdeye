@@ -653,3 +653,31 @@ def test_watch_second_instance_exits_1(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert result.exit_code == 1
     assert result.output == "Error: another watcher is already running\n"
+
+
+def test_setup_script_prints_only_the_script_on_stdout() -> None:
+    result = CliRunner().invoke(main, ["claude", "cloud", "setup-script"])
+
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.startswith("#!/bin/sh\n") and result.stdout.endswith("exit 0\n")
+    assert "PACKAGE=thrdi\n" in result.stdout
+    assert "thirdeye add --claude" in result.stdout
+    assert "THIRDEYE_LOGFIRE_TOKEN" not in result.stdout
+    assert "THIRDEYE_LOGFIRE_TOKEN" in result.stderr
+
+
+def test_setup_script_quotes_the_package() -> None:
+    package = "thrdi @ git+https://example.com/x.git@feat/a; echo $(pwned)"
+    result = CliRunner().invoke(main, ["claude", "cloud", "setup-script", "--package", package])
+
+    assert result.exit_code == 0, result.stderr
+    assert (
+        "PACKAGE='thrdi @ git+https://example.com/x.git@feat/a; echo $(pwned)'\n" in result.stdout
+    )
+
+
+@pytest.mark.parametrize("package", ["", "  ", "a\nb"])
+def test_setup_script_rejects_an_unusable_package(package: str) -> None:
+    result = CliRunner().invoke(main, ["claude", "cloud", "setup-script", "--package", package])
+    assert result.exit_code != 0
+    assert "--package" in result.output

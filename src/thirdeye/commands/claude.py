@@ -27,6 +27,7 @@ from thirdeye.platforms.claude.cloud_service import (
     watch,
     watch_service_status,
 )
+from thirdeye.platforms.claude.cloud_setup_script import DEFAULT_PACKAGE, render_setup_script
 from thirdeye.platforms.claude.cloud_sync import (
     SyncResult,
     read_default_owner,
@@ -223,6 +224,34 @@ def init(project_dir: Path | None) -> None:
         click.echo(_IGNORED_WARNING, err=True)
     click.echo()
     click.echo(CHECKLIST)
+
+
+_SETUP_SCRIPT_NOTES = """\
+Paste the script into your Claude Code cloud environment's "Setup script" (claude.ai/code,
+environment settings). In the same settings:
+  1. Network access: allow the Logfire host for your region (for example logfire-us.pydantic.dev).
+  2. Environment variables: THIRDEYE_LOGFIRE_TOKEN=<Logfire write token>
+Then on this machine:  thirdeye claude cloud enable"""
+
+
+@cloud_group.command(
+    "setup-script",
+    help="Print a setup script that captures every session in a cloud environment.",
+)
+@click.option(
+    "--package",
+    default=DEFAULT_PACKAGE,
+    show_default=True,
+    help="What to install in the VM: a pip requirement or URL.",
+)
+def setup_script(package: str) -> None:
+    try:
+        script = render_setup_script(package)
+    except ValueError as exc:
+        raise click.BadParameter(str(exc), param_hint="--package") from exc
+    # Only the script goes to stdout, so it can be piped to a file or the clipboard.
+    click.echo(script, nl=False)
+    click.echo(_SETUP_SCRIPT_NOTES, err=True)
 
 
 @cloud_group.command("remove", help="Remove thirdeye's hooks from a repository.")

@@ -151,6 +151,14 @@ Commit `.claude/settings.json`, `.claude/hooks/thirdeye_hook.sh`, and `.claude/h
 
 Shortly after each turn ends, the session's events and token usage are in your local store, tagged `cloud` and linked back to the session on claude.ai. Turn traces go to Logfire from the VM, as they do for local sessions. This works for single-repo cloud sessions, which are the ones that read a repository's hooks.
 
+To set up a whole cloud environment instead of one repository at a time, paste a setup script into the environment's settings:
+
+```bash
+thirdeye claude cloud setup-script   # prints the script; notes go to stderr
+```
+
+It installs thirdeye in the VM and adds the hooks there, so nothing is committed to the repositories. A repository that also has the hooks is still recorded once.
+
 ---
 
 ## Live Observability with Pydantic Logfire
@@ -205,6 +213,7 @@ Give your coding agents direct access to their own flight recorder:
 | **`thirdeye-review`** | Audit sessions for bottlenecks or token waste and suggest concrete improvements. |
 | **`thirdeye-filter`** | Translate natural-language UI queries into structured session and search filters. |
 | **`thirdeye-logfire`** | Configure, verify, and troubleshoot live Logfire export and MCP access. |
+| **`thirdeye-cloud-setup`** | Walk through capture setup for cloud agents on any supported platform. |
 
 ```bash
 thirdeye skills list   # inspect bundled skills and installation targets

@@ -20,7 +20,7 @@ from thirdeye.platforms.claude.cloud import (
     CLOUD_TAG,
     is_cloud,
     remote_session,
-    should_skip_project_hook,
+    should_stand_down,
 )
 from thirdeye.platforms.claude.constants import HOOK_EVENTS
 from thirdeye.platforms.provenance import foreign_payload_reason
@@ -136,13 +136,13 @@ def _log_hook_invocation(t: str, payload: dict) -> None:
 
 
 def _project_guarded(script: str) -> Callable[[Callable[[], None]], Callable[[], None]]:
-    """Stand a repo-scoped hook down when the user-level ``script`` already captures."""
+    """Stand a hook down when thirdeye's other hook for ``script`` already captures."""
 
     def decorate(hook: Callable[[], None]) -> Callable[[], None]:
         @functools.wraps(hook)
         def guarded() -> None:
             try:
-                skip = should_skip_project_hook(script)
+                skip = should_stand_down(script)
             except Exception as exc:
                 skip = False
                 with contextlib.suppress(Exception):

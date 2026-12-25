@@ -8,9 +8,18 @@ from pathlib import Path
 _FRONTMATTER_RE = re.compile(r"\A---\r?\n.*?\r?\n---\r?\n", re.DOTALL)
 
 VALID_SKILLS: frozenset[str] = frozenset(
-    ["use-thirdeye", "thirdeye-review", "thirdeye-evals", "thirdeye-filter", "thirdeye-logfire"]
+    [
+        "use-thirdeye",
+        "thirdeye-review",
+        "thirdeye-evals",
+        "thirdeye-filter",
+        "thirdeye-logfire",
+        "thirdeye-cloud-setup",
+    ]
 )
-DEFAULT_SKILLS: list[str] = sorted(VALID_SKILLS - {"thirdeye-logfire"})
+# Setup skills change the machine, so the session-analysis agent gets them only on request.
+SETUP_SKILLS: frozenset[str] = frozenset({"thirdeye-logfire", "thirdeye-cloud-setup"})
+DEFAULT_SKILLS: list[str] = sorted(VALID_SKILLS - SETUP_SKILLS)
 
 
 def _load_skill(name: str) -> str:

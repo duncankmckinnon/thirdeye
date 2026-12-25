@@ -49,7 +49,7 @@ def test_install_writes_shim_and_all_events(tmp_path):
     assert set(settings["hooks"]) == set(HOOK_EVENTS)
     stop_cmd = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
     assert stop_cmd == (
-        'sh "$CLAUDE_PROJECT_DIR"/.claude/hooks/thirdeye_hook.sh thirdeye-claude-stop || true'
+        'sh "$CLAUDE_PROJECT_DIR"/.claude/hooks/thirdeye_hook.sh thirdeye-claude-stop; exit 0'
     )
     shim = (tmp_path / PROJECT_SHIM_REL).read_bytes()
     assert shim.startswith(b"#!/bin/sh\n") and b"\r" not in shim
@@ -163,12 +163,15 @@ def test_status(tmp_path):
 
 
 def _command(script: str) -> str:
-    return f"sh {SHIM_COMMAND} {script} || true"
+    return f"sh {SHIM_COMMAND} {script}; exit 0"
 
 
-@pytest.fixture(params=["", "sh "], ids=["unprefixed", "sh"])
+@pytest.fixture(
+    params=[("", ""), ("sh ", ""), ("sh ", " || true")], ids=["unprefixed", "sh", "or-true"]
+)
 def older_settings(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
-    """Settings scaffolded before the command ended in ``|| true``."""
+    """Settings scaffolded with one of the earlier forms of the command."""
+    prefix, suffix = request.param
     hooks = {
         event: [
             FOREIGN_ENTRY,
@@ -176,7 +179,7 @@ def older_settings(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
                 "hooks": [
                     {
                         "type": "command",
-                        "command": f"{request.param}{SHIM_COMMAND} {script}",
+                        "command": f"{prefix}{SHIM_COMMAND} {script}{suffix}",
                         "timeout": 20,
                     }
                 ]
@@ -292,7 +295,7 @@ def shell(tmp_path: Path):
 
 @posix_only
 def test_shim_without_thirdeye_drains_stdin_and_succeeds(shell):
-    result, unread = shell(_command("thirdeye-claude-stop").removesuffix(" || true"))
+    result, unread = shell(_command("thirdeye-claude-stop").removesuffix("; exit 0"))
     assert (result.returncode, result.stdout, unread) == (0, b"", 0)
 
 
@@ -307,7 +310,7 @@ def test_shim_runs_the_hook_marked_as_a_project_hook(tmp_path, shell):
         encoding="utf-8",
     )
     hook.chmod(0o755)
-    result, unread = shell(_command("thirdeye-claude-stop").removesuffix(" || true"))
+    result, unread = shell(_command("thirdeye-claude-stop").removesuffix("; exit 0"))
     assert (result.returncode, result.stdout, unread) == (0, b"", 0)
     assert seen.read_text(encoding="utf-8") == "1\n"
 
@@ -319,6 +322,15 @@ def test_crlf_shim_fails_but_the_scaffolded_command_does_not(tmp_path, shell):
     command = _read(tmp_path / PROJECT_SETTINGS_REL)["hooks"]["Stop"][0]["hooks"][0]["command"]
     assert command == _command("thirdeye-claude-stop")
 
-    assert shell(command.removesuffix(" || true"))[0].returncode != 0
+    assert shell(command.removesuffix("; exit 0"))[0].returncode != 0
     result, _ = shell(command)
     assert (result.returncode, result.stdout) == (0, b"")
+
+
+def test_command_uses_nothing_windows_powershell_cannot_parse(tmp_path):
+    """Windows PowerShell 5.1 has no ``||`` or ``&&``; either one fails the whole line."""
+    install_project_hooks(tmp_path)
+    for entries in _read(tmp_path / PROJECT_SETTINGS_REL)["hooks"].values():
+        command = entries[0]["hooks"][0]["command"]
+        assert "||" not in command and "&&" not in command
+        assert command.endswith("; exit 0")

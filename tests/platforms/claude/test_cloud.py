@@ -9,6 +9,7 @@ from thirdeye.platforms.claude.cloud import (
     is_cloud,
     remote_session,
     should_skip_project_hook,
+    should_skip_user_hook,
 )
 from thirdeye.platforms.claude.constants import HOOK_EVENTS
 from thirdeye.platforms.claude.install import ClaudePlatform
@@ -72,3 +73,33 @@ def test_malformed_user_hooks_do_not_skip(tmp_path: Path, hooks: object) -> None
     path = tmp_path / "settings.json"
     path.write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
     assert should_skip_project_hook(STOP, PROJECT, user_settings=path) is False
+
+
+def test_user_hook_skips_only_in_the_cloud_for_a_repository_with_that_hook(tmp_path: Path) -> None:
+    from thirdeye.platforms.claude.project_install import (
+        PROJECT_SETTINGS_REL,
+        PROJECT_SHIM_REL,
+        install_project_hooks,
+    )
+
+    repo = tmp_path / "repo"
+    install_project_hooks(repo)
+    cloud = {"CLAUDE_CODE_REMOTE": "true", "CLAUDE_PROJECT_DIR": str(repo)}
+
+    assert should_skip_user_hook(STOP, cloud) is True
+    assert should_skip_user_hook(STOP, {**cloud, "THIRDEYE_CLAUDE_PROJECT": "1"}) is False
+    assert should_skip_user_hook(STOP, {"CLAUDE_PROJECT_DIR": str(repo)}) is False
+    assert should_skip_user_hook(STOP, {"CLAUDE_CODE_REMOTE": "true"}) is False
+    assert should_skip_user_hook(STOP, {**cloud, "CLAUDE_PROJECT_DIR": str(tmp_path)}) is False
+
+    # Only the hooks the repository really has: drop Stop from its settings.
+    settings_path = repo / PROJECT_SETTINGS_REL
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    del settings["hooks"]["Stop"]
+    settings_path.write_text(json.dumps(settings), encoding="utf-8")
+    assert should_skip_user_hook(STOP, cloud) is False
+    assert should_skip_user_hook(HOOK_EVENTS["SessionStart"], cloud) is True
+
+    # Without the shim the repository's hooks cannot run, so nothing stands down.
+    (repo / PROJECT_SHIM_REL).unlink()
+    assert should_skip_user_hook(HOOK_EVENTS["SessionStart"], cloud) is False
