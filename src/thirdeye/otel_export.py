@@ -731,7 +731,13 @@ def _write_accounting_job(thirdeye_home: Path, payload: dict[str, Any]) -> Path:
 
 
 def _sync_mode_enabled() -> bool:
-    return os.environ.get("THIRDEYE_OTEL_SYNC", "").strip().lower() in {"1", "true", "yes"}
+    # A cloud VM can be torn down as soon as the turn ends, taking any detached
+    # worker with it, so CLAUDE_CODE_REMOTE implies sync. Mid-turn
+    # `export_spans` does not consult this and stays detached.
+    return any(
+        os.environ.get(name, "").strip().lower() in {"1", "true", "yes"}
+        for name in ("THIRDEYE_OTEL_SYNC", "CLAUDE_CODE_REMOTE")
+    )
 
 
 def _sync_timeout_s() -> float:

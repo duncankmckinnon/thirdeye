@@ -179,9 +179,10 @@ class Store:
         cwd: str,
         t: str,
         data: Any = None,
+        extra: dict[str, Any] | None = None,
     ) -> int:
         sd = _session_dir(self.config.root, platform, session_id)
-        w = SessionWriter.open(sd, session_id=session_id, platform=platform, cwd=cwd)
+        w = SessionWriter.open(sd, session_id=session_id, platform=platform, cwd=cwd, extra=extra)
         try:
             seq = w.append(t, data)
         finally:

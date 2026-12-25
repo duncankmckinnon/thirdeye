@@ -36,6 +36,10 @@ uv run ruff check .
   do not leak platform-specific parsing into core modules. Adapters for
   harnesses that keep whole sessions on disk (OpenCode, Pi) read them into
   `platforms/snapshot.py` and share `snapshot_store.py` for storing them.
+  `claude/` also holds cloud session capture: project hooks
+  (`project_install.py`), shipping raw events from the VM (`cloud_ship.py`),
+  replay into the local store (`cloud_sync.py`), and the watcher service
+  (`cloud_service.py`).
 - `src/thirdeye/tracing/model.py` is the generic, JSON-serializable turn
   envelope. Platform adapters build it; core export consumes it.
 - `otel_export.py` and `otel_worker.py` turn completed turns into OpenTelemetry
@@ -73,6 +77,7 @@ tool-span conventions when changing turn or span data.
 - `thirdeye-review` — find agent inefficiencies and suggest improvements.
 - `thirdeye-filter` — translate UI Ask requests into structured filters.
 - `thirdeye-logfire` — configure and troubleshoot thirdeye's Logfire export.
+- `thirdeye-cloud-setup` — set up capture for cloud agents, step by step.
 
 Keep each skill narrowly scoped, make its trigger and safety boundaries clear,
 and update `pyproject.toml` package-data entries when adding packaged skill

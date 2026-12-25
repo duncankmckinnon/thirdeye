@@ -418,6 +418,21 @@ def _drain_jobs(
     _wait_for_active_claims(jobs_dir, wait_active_s)
 
 
+def drain_queued(config_root: Path, *, timeout_s: float) -> bool:
+    """Run any queued or in-flight jobs in a child, waiting at most ``timeout_s``.
+
+    A child rather than :func:`_drain_jobs` in this process: the wait is then
+    bounded, and the caller never configures an exporter. Returns False if the
+    drain did not finish cleanly in time.
+    """
+    jobs_dir = otel_jobs_dir(config_root)
+    if not any(jobs_dir.glob("*.json")) and not any(jobs_dir.glob("*.json.claim")):
+        return True
+    return proc.spawn_and_wait(
+        [sys.executable, "-m", "thirdeye.otel_worker", "--drain"], timeout_s=timeout_s
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     if not argv:

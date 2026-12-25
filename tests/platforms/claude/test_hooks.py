@@ -11,15 +11,19 @@ from pathlib import Path
 
 import pytest
 
+from thirdeye import otel_export
 from thirdeye._compat.locking import LockMode, LockTimeout, locked_fd
 from thirdeye.config import Config
-from thirdeye.paths import session_dir, tags_path
+from thirdeye.meta import read_meta
+from thirdeye.paths import meta_path, session_dir, tags_path
 from thirdeye.platforms.claude import hooks
+from thirdeye.platforms.claude.constants import HOOK_EVENTS
 from thirdeye.platforms.codex import interrupt_marker
 from thirdeye.platforms.provenance import foreign_payload_reason
 from thirdeye.reader import SessionReader
 from thirdeye.span_ids import turn_span_id
 from thirdeye.store import Store
+from thirdeye.tags import TagStore
 from thirdeye.usage.store import UsageStore
 
 
@@ -1547,3 +1551,242 @@ class TestPayloadPreservation:
         hooks.notification()
         events = list(Store(Config.load()).reader("s1").iter_events())
         assert events[0]["data"]["text"] == "hello world"
+
+
+# -- cloud sessions and the project-hook guard ----------------------------------
+
+
+@pytest.mark.parametrize("script", sorted(HOOK_EVENTS.values()))
+def test_project_hook_skipped_when_user_hooks_installed(
+    monkeypatch, env: Path, script: str
+) -> None:
+    monkeypatch.setenv("THIRDEYE_CLAUDE_PROJECT", "1")
+    asked: list[str] = []
+    monkeypatch.setattr(hooks, "should_stand_down", lambda name: asked.append(name) or True)
+    _stdin(monkeypatch, {"session_id": "skipped", "cwd": "/p", "prompt": "hi"})
+    hook = getattr(hooks, script.removeprefix("thirdeye-claude-").replace("-", "_"))
+
+    hook()
+
+    assert asked == [script]
+    assert not session_dir(env, "claude", "skipped").exists()
+    assert sys.stdin.read() == ""  # payload was drained
+
+
+def test_partial_user_install_skips_only_its_own_hooks(
+    monkeypatch, env: Path, tmp_path: Path
+) -> None:
+    settings = tmp_path / "user-settings.json"
+    monkeypatch.setattr("thirdeye.platforms.claude.install.SETTINGS_FILE", settings)
+    installed = {"Stop", "SessionStart"}
+    settings.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    event: [
+                        {"hooks": [{"type": "command", "command": f"/bin/{HOOK_EVENTS[event]}"}]}
+                    ]
+                    for event in installed
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("THIRDEYE_CLAUDE_PROJECT", "1")
+
+    for event, script in HOOK_EVENTS.items():
+        _stdin(monkeypatch, {"session_id": event, "cwd": "/p"})
+        getattr(hooks, script.removeprefix("thirdeye-claude-").replace("-", "_"))()
+
+    ran = {event for event in HOOK_EVENTS if session_dir(env, "claude", event).exists()}
+    assert ran == set(HOOK_EVENTS) - installed
+
+
+def test_project_hook_runs_when_guard_check_raises(monkeypatch, env: Path) -> None:
+    def broken(script: str) -> bool:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(hooks, "should_stand_down", broken)
+    _stdin(monkeypatch, {"session_id": "guard-error", "cwd": "/p"})
+
+    hooks.session_start()
+
+    events = list(Store(Config.load()).reader("guard-error").iter_events())
+    assert [e["t"] for e in events] == ["session_start"]
+
+
+def test_cloud_session_start_tags_and_records_remote(monkeypatch, env: Path) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_abc")
+    _stdin(monkeypatch, {"session_id": "cloud-session", "cwd": "/p"})
+
+    hooks.session_start()
+
+    sd = session_dir(env, "claude", "cloud-session")
+    assert "cloud" in TagStore(sd).unique_tags()
+    extra = read_meta(meta_path(sd)).extra
+    assert extra["remote_session_id"] == "cse_abc"
+    assert extra["remote_url"] == "https://claude.ai/code/session_abc"
+
+
+def test_local_session_start_has_no_cloud_tag_or_remote(monkeypatch, env: Path) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_abc")
+    _stdin(monkeypatch, {"session_id": "local-session", "cwd": "/p"})
+
+    hooks.session_start()
+
+    sd = session_dir(env, "claude", "local-session")
+    assert "cloud" not in TagStore(sd).unique_tags()
+    assert read_meta(meta_path(sd)).extra == {}
+
+
+# -- cloud shipping ------------------------------------------------------------
+
+
+_SHIPPING_HOOKS = ["stop", "subagent_stop", "stop_failure", "session_end"]
+
+
+def _record_shipping(monkeypatch) -> list[tuple]:
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        "thirdeye.otel_worker.drain_queued",
+        lambda root, *, timeout_s: calls.append(("drain", root, timeout_s)),
+    )
+    monkeypatch.setattr(
+        "thirdeye.platforms.claude.cloud_ship.ship_raw",
+        lambda config, sd, sid, *, budget_s=None: calls.append(("ship", sd, sid, budget_s)),
+    )
+    return calls
+
+
+@pytest.mark.parametrize("name", ["stop", "subagent_stop", "stop_failure"])
+def test_turn_end_hooks_drain_then_ship_in_cloud(monkeypatch, env: Path, name: str) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    calls = _record_shipping(monkeypatch)
+    _stdin(monkeypatch, {"session_id": "ship-me", "cwd": "/p"})
+
+    getattr(hooks, name)()
+
+    assert calls == [
+        ("drain", env, 3.0),
+        ("ship", session_dir(env, "claude", "ship-me"), "ship-me", None),
+    ]
+
+
+@pytest.mark.parametrize("name", _SHIPPING_HOOKS)
+def test_turn_end_hooks_do_not_ship_locally(monkeypatch, env: Path, name: str) -> None:
+    calls = _record_shipping(monkeypatch)
+    _stdin(monkeypatch, {"session_id": "local", "cwd": "/p"})
+
+    getattr(hooks, name)()
+
+    assert calls == []
+
+
+@pytest.mark.parametrize(("sync_timeout_ms", "budget"), [(None, 1.0), ("500", 0.5)])
+def test_session_end_ships_briefly_without_draining(
+    monkeypatch, env: Path, sync_timeout_ms: str | None, budget: float
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    if sync_timeout_ms is not None:
+        monkeypatch.setenv("THIRDEYE_OTEL_SYNC_TIMEOUT_MS", sync_timeout_ms)
+    calls = _record_shipping(monkeypatch)
+    _stdin(monkeypatch, {"session_id": "ending", "cwd": "/p"})
+
+    hooks.session_end()
+
+    assert calls == [("ship", session_dir(env, "claude", "ending"), "ending", budget)]
+
+
+def _logged(env: Path, phase: str) -> list[dict]:
+    log = env / "logs" / "usage-errors.jsonl"
+    if not log.exists():
+        return []
+    entries = [json.loads(line) for line in log.read_text().splitlines() if line]
+    return [entry for entry in entries if entry["phase"] == phase]
+
+
+def _boom(*args, **kwargs):
+    raise RuntimeError("boom")
+
+
+@pytest.mark.parametrize(
+    ("drain", "error_class"), [(lambda *a, **kw: False, ""), (_boom, "RuntimeError")]
+)
+def test_failed_drain_is_logged_and_shipping_still_runs(
+    monkeypatch, env: Path, capsys, drain, error_class: str
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    calls = _record_shipping(monkeypatch)
+    monkeypatch.setattr("thirdeye.otel_worker.drain_queued", drain)
+    _stdin(monkeypatch, {"session_id": "s", "cwd": "/p"})
+
+    hooks.stop()
+
+    assert [call[0] for call in calls] == ["ship"]
+    (entry,) = _logged(env, "claude_cloud_drain")
+    assert (entry["level"], entry["session_id"], entry["error_class"]) == ("warn", "s", error_class)
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("failure", ["import", "ship"])
+def test_shipping_failure_is_logged_and_the_hook_returns(
+    monkeypatch, env: Path, capsys, failure: str
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    _record_shipping(monkeypatch)
+    if failure == "import":
+        monkeypatch.delattr("thirdeye.platforms.claude.cloud_ship")
+        monkeypatch.setitem(sys.modules, "thirdeye.platforms.claude.cloud_ship", None)
+    else:
+        monkeypatch.setattr("thirdeye.platforms.claude.cloud_ship.ship_raw", _boom)
+    _stdin(monkeypatch, {"session_id": "s", "cwd": "/p"})
+
+    hooks.stop()
+
+    (entry,) = _logged(env, "claude_cloud_ship")
+    assert entry["error_class"] == (
+        "ModuleNotFoundError" if failure == "import" else "RuntimeError"
+    )
+    assert capsys.readouterr().out == ""
+
+
+def test_sync_mode_implied_in_cloud(monkeypatch) -> None:
+    monkeypatch.delenv("THIRDEYE_OTEL_SYNC", raising=False)
+    assert otel_export._sync_mode_enabled() is False
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    assert otel_export._sync_mode_enabled() is True
+
+
+def test_user_hook_in_a_cloud_vm_stands_down_for_the_repository_hooks(
+    monkeypatch, env: Path, tmp_path: Path
+) -> None:
+    """A VM set up by the environment script, running a repository that has its own hooks."""
+    from thirdeye.platforms.claude.project_install import install_project_hooks
+
+    repo = tmp_path / "repo"
+    install_project_hooks(repo)
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(repo))
+
+    _stdin(monkeypatch, {"session_id": "both", "cwd": str(repo), "prompt": "hi"})
+    hooks.user_prompt_submit()
+    assert not session_dir(env, "claude", "both").exists()
+
+    # The repository's hook, as its shim runs it, records the event.
+    monkeypatch.setenv("THIRDEYE_CLAUDE_PROJECT", "1")
+    _stdin(monkeypatch, {"session_id": "both", "cwd": str(repo), "prompt": "hi"})
+    hooks.user_prompt_submit()
+    assert len(list(Store(Config.load()).reader("both").iter_events())) == 1
+
+
+def test_user_hook_in_a_cloud_vm_records_when_the_repository_has_no_hooks(
+    monkeypatch, env: Path, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+
+    _stdin(monkeypatch, {"session_id": "vm-only", "cwd": str(tmp_path), "prompt": "hi"})
+    hooks.user_prompt_submit()
+
+    assert len(list(Store(Config.load()).reader("vm-only").iter_events())) == 1

@@ -45,7 +45,7 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 | **OpenCode** | CLI · IDE · App | `thirdeye add --opencode` | Plugin + database |
 | **Pi** | CLI | `thirdeye add --pi` | Extension + session files |
 
-**Cloud Agents** run on remote VMs, so they are captured differently: by a background watcher on your machine, or by hooks inside the VM. See [Always-On Cloud Agents](#always-on-cloud-agents).
+**Cloud Agents** run on remote VMs, so they are captured differently: by a background watcher on your machine, by hooks inside the VM, or, for Claude Code cloud sessions, by both together. See [Always-On Cloud Agents](#always-on-cloud-agents).
 
 ---
 
@@ -103,6 +103,7 @@ thirdeye setup
 2. **Bundled skills** — symlinks thirdeye's agent skills into the matching harness skill directories.
 3. **Live export** — sends traces to Pydantic Logfire, to any other OpenTelemetry endpoint, or to both.
 4. **Cloud Agents** — optionally enables the always-on background watcher for remote Cloud runs and Admin billing reconciliation.
+5. **Claude Code cloud sessions** — optionally saves a Logfire read token, starts the watcher that copies cloud sessions to this machine, and offers to add the hooks to the repository you run it in.
 
 You can add or remove individual tools anytime with `thirdeye add --<platform>` and `thirdeye remove --<platform>`, or re-run `thirdeye setup` later.
 
@@ -137,6 +138,26 @@ thirdeye copilot enable                     # keep CLI and VS Code capture runni
 ```
 
 See the [Copilot guide](docs/copilot-capture.md).
+
+**Claude Code** cloud sessions are captured by hooks committed to your repository, which send each turn through Logfire to a background watcher on your machine:
+
+```bash
+thirdeye claude cloud init    # add the hooks to this repo, then commit them
+thirdeye claude cloud enable  # save a Logfire read token and start the watcher
+thirdeye claude cloud status  # check hooks, watcher, and sync state
+```
+
+Commit `.claude/settings.json`, `.claude/hooks/thirdeye_hook.sh`, and `.claude/hooks/.gitattributes`. In the Claude Code cloud environment settings, allow your region's Logfire host (for example `logfire-us.pydantic.dev`) and set `THIRDEYE_LOGFIRE_TOKEN` to a Logfire write token.
+
+Shortly after each turn ends, the session's events and token usage are in your local store, tagged `cloud` and linked back to the session on claude.ai. Turn traces go to Logfire from the VM, as they do for local sessions. This works for single-repo cloud sessions, which are the ones that read a repository's hooks.
+
+To set up a whole cloud environment instead of one repository at a time, paste a setup script into the environment's settings:
+
+```bash
+thirdeye claude cloud setup-script   # prints the script; notes go to stderr
+```
+
+It installs thirdeye in the VM and adds the hooks there, so nothing is committed to the repositories. A repository that also has the hooks is still recorded once.
 
 ---
 
@@ -192,6 +213,7 @@ Give your coding agents direct access to their own flight recorder:
 | **`thirdeye-review`** | Audit sessions for bottlenecks or token waste and suggest concrete improvements. |
 | **`thirdeye-filter`** | Translate natural-language UI queries into structured session and search filters. |
 | **`thirdeye-logfire`** | Configure, verify, and troubleshoot live Logfire export and MCP access. |
+| **`thirdeye-cloud-setup`** | Walk through capture setup for cloud agents on any supported platform. |
 
 ```bash
 thirdeye skills list   # inspect bundled skills and installation targets

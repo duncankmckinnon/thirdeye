@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -12,6 +13,7 @@ import pytest
 
 from thirdeye import otel_export, otel_worker
 from thirdeye.config import Config, LogfireSettings
+from thirdeye.paths import otel_jobs_dir
 from thirdeye.span_ids import interaction_span_id, trace_id_for_session, turn_span_id
 
 pytest.importorskip("logfire")
@@ -1121,3 +1123,31 @@ class TestProjectTelemetry:
         )
         export_transport.main(["job.json"])
         assert seen == [None]
+
+
+class TestDrainQueued:
+    def test_skips_the_child_when_nothing_is_queued(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(
+            otel_worker.proc, "spawn_and_wait", lambda *a, **kw: pytest.fail("spawned")
+        )
+
+        assert otel_worker.drain_queued(tmp_path, timeout_s=1.0) is True
+
+    @pytest.mark.parametrize("name", ["job.json", "job.json.claim"])
+    def test_drains_in_a_bounded_child(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+    ):
+        jobs = otel_jobs_dir(tmp_path)
+        jobs.mkdir(parents=True)
+        (jobs / name).write_text("{}", encoding="utf-8")
+        calls = []
+        monkeypatch.setattr(
+            otel_worker.proc,
+            "spawn_and_wait",
+            lambda argv, **kw: calls.append((argv, kw["timeout_s"])) or False,
+        )
+
+        assert otel_worker.drain_queued(tmp_path, timeout_s=1.5) is False
+        assert calls == [([sys.executable, "-m", "thirdeye.otel_worker", "--drain"], 1.5)]

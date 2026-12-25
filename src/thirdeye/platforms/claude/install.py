@@ -50,26 +50,22 @@ class ClaudePlatform(Platform):
         _save(self._settings_file, settings)
 
     def is_installed(self) -> bool:
+        return self.installed_scripts() == set(HOOK_EVENTS.values())
+
+    def installed_scripts(self) -> set[str]:
+        """The hook scripts configured for their own event."""
         hooks = _load(self._settings_file).get("hooks")
         if not isinstance(hooks, dict):
-            return False
-        for event, script in HOOK_EVENTS.items():
-            entries = hooks.get(event)
-            if not isinstance(entries, list):
-                return False
-            found = False
-            for entry in entries:
-                if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
-                    continue
-                if any(
-                    isinstance(h, dict) and command_matches(h.get("command"), script)
-                    for h in entry["hooks"]
-                ):
-                    found = True
-                    break
-            if not found:
-                return False
-        return True
+            return set()
+        return {
+            script
+            for event, script in HOOK_EVENTS.items()
+            if isinstance(entries := hooks.get(event), list)
+            for entry in entries
+            if isinstance(entry, dict) and isinstance(entry.get("hooks"), list)
+            for hook in entry["hooks"]
+            if isinstance(hook, dict) and command_matches(hook.get("command"), script)
+        }
 
     def uninstall(self) -> None:
         if not self._settings_file.exists():

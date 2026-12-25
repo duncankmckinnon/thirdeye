@@ -105,6 +105,7 @@ thirdeye = [
     "skills/thirdeye-review/references/*.md",
     "skills/thirdeye-logfire/SKILL.md",
     "skills/thirdeye-logfire/references/*.md",
+    "skills/thirdeye-cloud-setup/SKILL.md",
     "eval/defs/*.yaml",
     "web/templates/*.html",
     "web/templates/**/*.html",
