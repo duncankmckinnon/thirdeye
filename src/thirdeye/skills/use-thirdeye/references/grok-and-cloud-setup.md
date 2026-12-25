@@ -277,6 +277,20 @@ keeps the script's line endings the same on every machine. Existing settings
 and hooks are kept. The hook script installs `thrdi` in the cloud VM at session
 start when it is not already there.
 
+To cover every repository that uses a cloud environment, use the environment's
+setup script in place of this step:
+
+```bash
+thirdeye claude cloud setup-script                    # prints the script to paste
+thirdeye claude cloud setup-script --package SPEC     # install a pip requirement or URL instead of thrdi
+```
+
+Paste the output into the environment's "Setup script". It runs once before
+Claude Code starts, installs thirdeye into `/usr/local/bin`, and runs
+`thirdeye add --claude` in the VM. Nothing is committed to the repositories.
+When a repository also has the hooks from `init`, those record the session and
+the VM's own hooks stand down, so each event is stored once.
+
 **2. Configure the Claude Code cloud environment:**
 
 - Network access: allow the Logfire host for your region (for example

@@ -248,3 +248,19 @@ def project_hooks_status(project_dir: Path) -> dict[str, Any]:
     events = sum(1 for event in HOOK_EVENTS if _owned_commands(hooks.get(event, [])))
     shim = (root / PROJECT_SHIM_REL).is_file()
     return {"installed": shim and events == len(HOOK_EVENTS), "events": events, "shim": shim}
+
+
+def project_hook_scripts(project_dir: Path) -> set[str]:
+    """The hook scripts this repository's own thirdeye hooks run; empty without the shim."""
+    root = Path(project_dir)
+    if not (root / PROJECT_SHIM_REL).is_file():
+        return set()
+    hooks = _load_settings(root / PROJECT_SETTINGS_REL).get("hooks", {})
+    return {
+        script
+        for event, script in HOOK_EVENTS.items()
+        if any(
+            script in command.replace(";", " ").split()
+            for command in _owned_commands(hooks.get(event, []))
+        )
+    }

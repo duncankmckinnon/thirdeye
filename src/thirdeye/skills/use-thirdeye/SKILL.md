@@ -35,6 +35,7 @@ thirdeye skills add --grok    # .grok/skills (also supports --claude, --codex, o
 
 # Claude Code cloud sessions (repo hooks + local watcher, through Logfire)
 thirdeye claude cloud init            # add hooks to this repo (commit them)
+thirdeye claude cloud setup-script    # or print a setup script for a whole cloud environment
 thirdeye claude cloud enable          # save a Logfire read token and start the watcher
 thirdeye claude cloud status          # hooks, read token, watcher, and sync state
 thirdeye claude cloud sync --since 7d # pull once, re-reading the last 7 days

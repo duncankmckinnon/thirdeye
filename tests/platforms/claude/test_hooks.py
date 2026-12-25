@@ -1562,7 +1562,7 @@ def test_project_hook_skipped_when_user_hooks_installed(
 ) -> None:
     monkeypatch.setenv("THIRDEYE_CLAUDE_PROJECT", "1")
     asked: list[str] = []
-    monkeypatch.setattr(hooks, "should_skip_project_hook", lambda name: asked.append(name) or True)
+    monkeypatch.setattr(hooks, "should_stand_down", lambda name: asked.append(name) or True)
     _stdin(monkeypatch, {"session_id": "skipped", "cwd": "/p", "prompt": "hi"})
     hook = getattr(hooks, script.removeprefix("thirdeye-claude-").replace("-", "_"))
 
@@ -1606,7 +1606,7 @@ def test_project_hook_runs_when_guard_check_raises(monkeypatch, env: Path) -> No
     def broken(script: str) -> bool:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(hooks, "should_skip_project_hook", broken)
+    monkeypatch.setattr(hooks, "should_stand_down", broken)
     _stdin(monkeypatch, {"session_id": "guard-error", "cwd": "/p"})
 
     hooks.session_start()
@@ -1756,3 +1756,37 @@ def test_sync_mode_implied_in_cloud(monkeypatch) -> None:
     assert otel_export._sync_mode_enabled() is False
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
     assert otel_export._sync_mode_enabled() is True
+
+
+def test_user_hook_in_a_cloud_vm_stands_down_for_the_repository_hooks(
+    monkeypatch, env: Path, tmp_path: Path
+) -> None:
+    """A VM set up by the environment script, running a repository that has its own hooks."""
+    from thirdeye.platforms.claude.project_install import install_project_hooks
+
+    repo = tmp_path / "repo"
+    install_project_hooks(repo)
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(repo))
+
+    _stdin(monkeypatch, {"session_id": "both", "cwd": str(repo), "prompt": "hi"})
+    hooks.user_prompt_submit()
+    assert not session_dir(env, "claude", "both").exists()
+
+    # The repository's hook, as its shim runs it, records the event.
+    monkeypatch.setenv("THIRDEYE_CLAUDE_PROJECT", "1")
+    _stdin(monkeypatch, {"session_id": "both", "cwd": str(repo), "prompt": "hi"})
+    hooks.user_prompt_submit()
+    assert len(list(Store(Config.load()).reader("both").iter_events())) == 1
+
+
+def test_user_hook_in_a_cloud_vm_records_when_the_repository_has_no_hooks(
+    monkeypatch, env: Path, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+
+    _stdin(monkeypatch, {"session_id": "vm-only", "cwd": str(tmp_path), "prompt": "hi"})
+    hooks.user_prompt_submit()
+
+    assert len(list(Store(Config.load()).reader("vm-only").iter_events())) == 1
