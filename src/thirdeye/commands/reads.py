@@ -76,6 +76,17 @@ def _resolve_tags(tags: tuple[str, ...]) -> set[str] | None:
     return resolved
 
 
+def echo_session(meta, *, tree: bool) -> None:
+    """Print one session as `thirdeye list` does: a JSON line, or a tree line."""
+    if tree:
+        click.echo(
+            f"{meta.session_id}  [{meta.platform}]  {meta.cwd}  "
+            f"{meta.status}  events={meta.event_count}"
+        )
+    else:
+        click.echo(json.dumps(asdict(meta), default=str, separators=(",", ":")))
+
+
 @click.command("list", help="List recorded sessions.")
 @click.option("--platform", default=None)
 @click.option("--harness", default=None, help="Alias for --platform.")
@@ -101,13 +112,7 @@ def list_sessions(platform, harness, cwd, status, tags, since, until, json_mode,
         since=since_dt,
         until=until_dt,
     ):
-        if tree:
-            click.echo(
-                f"{meta.session_id}  [{meta.platform}]  {meta.cwd}  "
-                f"{meta.status}  events={meta.event_count}"
-            )
-        else:
-            click.echo(json.dumps(asdict(meta), default=str, separators=(",", ":")))
+        echo_session(meta, tree=tree)
 
 
 @click.command(help="Print events for a session.")

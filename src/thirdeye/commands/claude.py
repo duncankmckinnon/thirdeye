@@ -103,7 +103,7 @@ def _summary(result: SyncResult) -> str:
     )
 
 
-def _parse_since(ctx: click.Context, param: click.Parameter, value: str | None) -> timedelta | None:
+def parse_since(ctx: click.Context, param: click.Parameter, value: str | None) -> timedelta | None:
     if value is None:
         return None
     match = _SINCE_RE.fullmatch(value)
@@ -247,16 +247,10 @@ def enable_cloud_capture(
         raise click.ClickException(scrub(str(exc), token)) from exc
 
 
-@cloud_group.command("sync", help="Pull cloud sessions into the local store once.")
-@_owner_option
-@_all_owners_option
-@click.option(
-    "--since",
-    callback=_parse_since,
-    help="Fetch from this long ago, such as 7d, 12h or 30m, instead of continuing.",
-)
-def sync(owner: str | None, all_owners: bool, since: timedelta | None) -> None:
-    config = Config.load()
+def pull_once(
+    config: Config, *, owner: str | None, all_owners: bool, since: timedelta | None
+) -> str:
+    """Pull cloud sessions into the local store once and say what came."""
     owner = _owner_filter(config, owner, all_owners)
     window: dict[str, datetime] = {} if since is None else {"since": datetime.now(UTC) - since}
     try:
@@ -265,7 +259,7 @@ def sync(owner: str | None, all_owners: bool, since: timedelta | None) -> None:
         raise click.ClickException("another sync is running") from None
     except Exception as exc:
         raise click.ClickException(scrub(str(exc), config.logfire.read_token)) from None
-    click.echo(_summary(result))
+    return _summary(result)
 
 
 @cloud_group.command("watch", help="Pull cloud sessions on an interval until interrupted.")

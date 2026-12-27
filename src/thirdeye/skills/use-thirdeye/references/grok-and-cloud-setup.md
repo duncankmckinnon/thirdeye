@@ -338,9 +338,9 @@ stand down, so each event is recorded once.
 
 ```bash
 thirdeye cloud status --claude          # hooks, read token, watcher, sync state (--json)
-thirdeye claude cloud sync              # pull once
-thirdeye claude cloud sync --since 7d   # re-read from 7 days ago (also 12h, 30m)
-thirdeye claude cloud sync --all-owners # pull every session, ignoring the saved owner
+thirdeye cloud sync --claude              # pull once
+thirdeye cloud sync --claude --since 7d   # re-read from 7 days ago (also 12h, 30m)
+thirdeye cloud sync --claude --all-owners # pull every session, ignoring the saved owner
 thirdeye claude cloud watch             # pull on an interval in the foreground
 thirdeye cloud remove --claude          # remove the hooks from the repository
 thirdeye cloud remove --claude --watcher --no-hooks   # stop the watcher (--clear-credentials removes the token)
@@ -365,7 +365,7 @@ A cloud session does not appear locally:
 - Confirm that the write and read tokens belong to the same Logfire project.
 - If `status` shows an owner filter, confirm that `THIRDEYE_CLOUD_OWNER` matches
   it.
-- Run `thirdeye claude cloud sync --since 7d` to pull again. The first pass
+- Run `thirdeye cloud sync --claude --since 7d` to pull again. The first pass
   reaches back 7 days; use a longer `--since` for older sessions. The saved
   owner applies here too. Add `--all-owners` only to pull everyone's sessions
   from a shared Logfire project into your local store.

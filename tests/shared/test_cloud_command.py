@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import json
 import subprocess
-from dataclasses import replace
-from datetime import UTC, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
 
+from thirdeye._compat.locking import LockTimeout
 from thirdeye._compat.service import ServiceError, ServiceStatus
 from thirdeye.cli import main
 from thirdeye.commands import claude as claude_cmd
 from thirdeye.commands import cloud as cloud_cmd
 from thirdeye.config import Config, CursorSettings
 from thirdeye.platforms.claude.cloud_sync import (
+    SyncResult,
     read_default_owner,
     sync_once,
     write_default_owner,
@@ -570,3 +573,232 @@ def test_status_shows_the_saved_owner_and_its_watermark(repo: Path) -> None:
     assert "owner filter : dm" in text
     assert "synced up to : 2026-01-01T23:00:00+00:00" in text
     assert (watcher["owner"], watcher["sync"]["watermark"]) == ("dm", "2026-01-01T23:00:00+00:00")
+
+
+# -- sync ---------------------------------------------------------------------
+
+
+@pytest.fixture
+def passes(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    calls: list[dict[str, object]] = []
+
+    def fake_sync_once(config: Config, transport: object, **kwargs: object) -> SyncResult:
+        calls.append(kwargs)
+        return SyncResult(sessions=1, events=3)
+
+    monkeypatch.setattr(claude_cmd, "sync_once", fake_sync_once)
+    return calls
+
+
+@pytest.fixture
+def agent_passes(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    calls: list[dict[str, object]] = []
+
+    def fake_sync(config: Config, **kwargs: object) -> SimpleNamespace:
+        calls.append(kwargs)
+        return SimpleNamespace(
+            agents_seen=2, runs_seen=5, runs_synced=3, runs_skipped=1, runs_active=1, runs_errored=0
+        )
+
+    monkeypatch.setattr(cloud_cmd, "sync_cloud_agents", fake_sync)
+    return calls
+
+
+def test_sync_claude_prints_a_summary(passes: list[dict[str, object]]) -> None:
+    result = run("sync", "--claude")
+
+    assert result.exit_code == 0, result.output
+    assert result.output == "Claude Code\n  1 sessions, 3 events, 0 usage rows, 0 gaps\n"
+    assert passes == [{"owner": None}]
+
+
+@pytest.mark.parametrize("flags", [("--grok",), ("--cursor",), ("--cursor", "--grok")])
+def test_sync_agents_runs_once(
+    agent_passes: list[dict[str, object]], passes: list[dict[str, object]], flags: tuple[str, ...]
+) -> None:
+    result = run("sync", *flags)
+
+    assert result.exit_code == 0, result.output
+    assert "  2 agents, 5 runs: 3 synced, 1 skipped, 1 active, 0 errored\n" in result.output
+    assert (agent_passes, passes) == ([{"since": None}], [])
+
+
+def test_sync_without_a_platform_pulls_what_is_set_up(
+    agent_passes: list[dict[str, object]], passes: list[dict[str, object]]
+) -> None:
+    result = run("sync")
+
+    assert result.exit_code == 1
+    assert "run `thirdeye cloud add` first" in result.output
+
+    save_read_token()
+    assert run("sync").output.startswith("Claude Code\n")
+    assert (len(passes), len(agent_passes)) == (1, 0)
+
+    Config.load().write_cursor_settings(CursorSettings(api_key="cloud-key"))
+    result = run("sync")
+    assert "Claude Code\n" in result.output
+    assert "Cursor and Grok Build\n" in result.output
+    assert (len(passes), len(agent_passes)) == (2, 1)
+
+
+def test_sync_copilot_has_nothing_to_pull(passes: list[dict[str, object]]) -> None:
+    result = run("sync", "--copilot", "--claude")
+
+    assert result.exit_code == 0, result.output
+    assert "Copilot\n  Nothing to pull" in result.output
+    assert len(passes) == 1
+
+
+@pytest.mark.parametrize(
+    ("args", "owner"),
+    [([], "saved"), (["--owner", "other"], "other"), (["--all-owners"], None)],
+)
+def test_sync_uses_the_saved_owner(
+    passes: list[dict[str, object]], args: list[str], owner: str | None
+) -> None:
+    write_default_owner(Config.load(), "saved")
+
+    assert run("sync", "--claude", *args).exit_code == 0
+
+    assert passes == [{"owner": owner}]
+    assert read_default_owner(Config.load()) == "saved"
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (("--claude", "--owner", "dm", "--all-owners"), "cannot be used together"),
+        (("--grok", "--owner", "dm"), "apply to Claude Code"),
+    ],
+)
+def test_sync_usage_errors(
+    passes: list[dict[str, object]],
+    agent_passes: list[dict[str, object]],
+    args: tuple[str, ...],
+    message: str,
+) -> None:
+    result = run("sync", *args)
+
+    assert result.exit_code == 2
+    assert message in result.output
+    assert (passes, agent_passes) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("text", "duration"),
+    [("7d", timedelta(days=7)), ("3h", timedelta(hours=3)), ("15m", timedelta(minutes=15))],
+)
+def test_sync_since(
+    passes: list[dict[str, object]],
+    agent_passes: list[dict[str, object]],
+    text: str,
+    duration: timedelta,
+) -> None:
+    before = datetime.now(UTC)
+
+    result = run("sync", "--claude", "--grok", "--since", text)
+
+    assert result.exit_code == 0, result.output
+    for call in (*passes, *agent_passes):
+        assert before - duration <= call["since"] <= datetime.now(UTC) - duration
+
+
+@pytest.mark.parametrize("text", ["", "7", "d", "1w", "-1d", "1.5h", "7d ", "999999999999d"])
+def test_sync_rejects_bad_since(passes: list[dict[str, object]], text: str) -> None:
+    result = run("sync", "--claude", "--since", text)
+
+    assert result.exit_code == 2
+    assert "--since" in result.output
+    assert passes == []
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (LockTimeout("busy"), "another sync is running"),
+        (RuntimeError("denied for saved-secret"), "denied for ********"),
+        (ConnectionError("no route to host"), "no route to host"),
+    ],
+)
+def test_sync_goes_on_after_a_failure_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch,
+    agent_passes: list[dict[str, object]],
+    error: Exception,
+    message: str,
+) -> None:
+    save_read_token()
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(claude_cmd, "sync_once", fail)
+
+    result = run("sync", "--claude", "--cursor")
+
+    assert result.exit_code == 1
+    assert f"  Error: {message}\n" in result.output
+    assert "saved-secret" not in result.output
+    assert len(agent_passes) == 1
+
+
+# -- list ---------------------------------------------------------------------
+
+
+@dataclass
+class Meta:
+    session_id: str
+    platform: str
+    cwd: str = "/repo"
+    status: str = "ended"
+    event_count: int = 3
+
+
+@pytest.fixture
+def stored(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    queries: list[dict[str, object]] = []
+
+    class FakeStore:
+        def __init__(self, config: Config) -> None:
+            pass
+
+        def list_sessions(self, **kwargs: object) -> list[Meta]:
+            queries.append(kwargs)
+            return [Meta("c1", "claude"), Meta("g1", "grok"), Meta("p1", "copilot")]
+
+    monkeypatch.setattr(cloud_cmd, "Store", FakeStore)
+    return queries
+
+
+def test_list_shows_sessions_tagged_cloud(stored: list[dict[str, object]]) -> None:
+    result = run("list")
+
+    assert result.exit_code == 0, result.output
+    assert [json.loads(line)["session_id"] for line in result.output.splitlines()] == [
+        "c1",
+        "g1",
+        "p1",
+    ]
+    assert stored == [{"tags": {"cloud"}, "since": None, "until": None}]
+
+
+def test_list_filters_by_platform_and_prints_a_tree(stored: list[dict[str, object]]) -> None:
+    result = run("list", "--claude", "--copilot", "--tree")
+
+    assert result.output == (
+        "c1  [claude]  /repo  ended  events=3\np1  [copilot]  /repo  ended  events=3\n"
+    )
+
+
+def test_list_passes_the_time_window(stored: list[dict[str, object]]) -> None:
+    assert run("list", "--since", "2026-01-01", "--until", "2026-02-01").exit_code == 0
+
+    [query] = stored
+    assert (query["since"].month, query["until"].month) == (1, 2)
+
+
+def test_list_rejects_a_bad_time(stored: list[dict[str, object]]) -> None:
+    result = run("list", "--since", "not a time")
+
+    assert result.exit_code == 1
+    assert "could not parse --since" in result.output

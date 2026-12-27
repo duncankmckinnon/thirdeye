@@ -104,7 +104,7 @@ first.
 **Check:** `thirdeye cloud status --claude`, then verify with a real session (below).
 To prove the environment script on its own, the test session must be in a repo
 that does not have the repository hooks.
-If nothing arrives: `thirdeye claude cloud sync --since 1h` pulls once and
+If nothing arrives: `thirdeye cloud sync --claude --since 1h` pulls once and
 prints what it found.
 
 ## Cursor and Grok Build
@@ -132,7 +132,7 @@ optional Admin API key for usage and cost) and starts the watcher, which pulls
 runs over the provider's API. This part works without the in-VM hooks and
 without Logfire; the hooks add detail the API does not carry.
 
-**Check:** `thirdeye cloud status --cursor --grok`; `thirdeye grok sync` pulls once.
+**Check:** `thirdeye cloud status --cursor --grok`; `thirdeye cloud sync --grok` pulls once.
 
 ## Copilot
 

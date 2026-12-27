@@ -116,6 +116,8 @@ One command sets up cloud capture for a repository, the same way for every platf
 ```bash
 thirdeye cloud add --claude --cursor --grok --copilot   # any of the four
 thirdeye cloud status                                   # hooks, watchers, and sync state
+thirdeye cloud sync                                     # pull new sessions now
+thirdeye cloud list --tree                              # cloud sessions in the local store
 thirdeye cloud remove --cursor                          # take a platform's hooks out again
 ```
 
@@ -126,7 +128,7 @@ thirdeye cloud remove --cursor                          # take a platform's hook
 
 It ends with the list of secrets to set in each platform's cloud environment, which is the one step thirdeye cannot do for you. `--no-hooks` and `--no-watcher` do one half only, and `--dir` points at another repository.
 
-Cursor and Grok Build also keep their own commands, such as `thirdeye grok cloud enable --admin-api-key KEY` for billing reconciliation and `thirdeye grok sync` to pull once. *(`thirdeye cursor ...` aliases remain supported.)*
+Cursor and Grok Build also keep their own commands, such as `thirdeye grok cloud enable --admin-api-key KEY` for billing reconciliation and `thirdeye grok sync --agent-id ID` to pull one agent. *(`thirdeye cursor ...` aliases remain supported.)*
 
 **Copilot** has its own commands for VS Code and a background watcher for local sessions:
 

@@ -77,7 +77,7 @@ thirdeye cloud status --claude
 Then start a new cloud session, let it finish a turn, and look for it:
 
 ```bash
-thirdeye list --tag cloud
+thirdeye cloud list --claude --tree
 ```
 
 ## A whole environment at once
@@ -119,13 +119,16 @@ The host it downloads from must be allowed in the environment's network access.
 | `thirdeye cloud add --claude` | Add the hooks and start the watcher. |
 | `thirdeye cloud remove --claude` | Remove the hooks. |
 | `thirdeye cloud status --claude` | Show hooks, watcher, and sync state. |
-| `thirdeye claude cloud sync` | Pull cloud sessions once. |
+| `thirdeye cloud sync --claude` | Pull cloud sessions once. |
+| `thirdeye cloud list --claude` | List the cloud sessions stored locally. |
 | `thirdeye claude cloud watch` | Pull on an interval in the foreground. |
 | `thirdeye claude cloud setup-script` | Print the environment setup script. |
 
+- Every `thirdeye cloud` command takes other platform flags (`--cursor`,
+  `--grok`, `--copilot`) alongside `--claude`. `status`, `sync`, and `list`
+  cover every platform when none is named.
 - `add`, `remove`, and `status` take `--dir` for a repository other than the
-  current directory, and other platform flags (`--cursor`, `--grok`,
-  `--copilot`) alongside `--claude`.
+  current directory.
 - `add --no-watcher` only writes the hooks; `add --no-hooks` only starts the
   watcher.
 - `add --owner NAME` sets the owner filter and `add --all-owners` clears it.
@@ -149,7 +152,7 @@ The host it downloads from must be allowed in the environment's network access.
 
 1. `thirdeye cloud status --claude` shows whether the hooks, read token, and
    watcher are in place, and the last error from a sync.
-2. `thirdeye claude cloud sync --since 1h` pulls once and prints what it found.
+2. `thirdeye cloud sync --claude --since 1h` pulls once and prints what it found.
 3. Check that the hook files are on the branch the session checked out.
 4. Check the variable names and the allowed Logfire host in the environment.
 5. `~/.thirdeye/logs/usage-errors.jsonl` holds recent capture and export errors.

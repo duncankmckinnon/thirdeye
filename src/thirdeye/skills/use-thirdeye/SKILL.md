@@ -37,11 +37,12 @@ thirdeye skills add --grok    # .grok/skills (also supports --claude, --codex, o
 thirdeye cloud add --claude --cursor --grok --copilot   # name one or more platforms
 thirdeye cloud add --claude --no-watcher   # hooks only (--no-hooks: watcher only)
 thirdeye cloud status                      # hooks, credentials, watchers, and sync state
+thirdeye cloud sync --since 7d             # pull once, re-reading the last 7 days
+thirdeye cloud list --tree                 # cloud sessions in the local store
 thirdeye cloud remove --claude             # remove hooks (--watcher also stops the watcher)
 
 # Claude Code cloud sessions (through Logfire)
 thirdeye claude cloud setup-script    # print a setup script for a whole cloud environment
-thirdeye claude cloud sync --since 7d # pull once, re-reading the last 7 days
 
 # Grok Build / Cursor Cloud Agents: platform-specific options (REST/SSE sync, Admin usage)
 thirdeye grok cloud enable            # persist Cloud API keys and start OS background watcher

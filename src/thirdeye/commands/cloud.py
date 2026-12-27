@@ -6,6 +6,7 @@ import json
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ import click
 
 from thirdeye._compat.service import ServiceError, ServiceStatus
 from thirdeye.commands import claude as claude_commands
+from thirdeye.commands.reads import _parse_when_or_die, echo_session
 from thirdeye.config import Config, CursorSettings
 from thirdeye.platforms.claude import project_install as claude_project
 from thirdeye.platforms.claude.cloud_service import (
@@ -24,6 +26,7 @@ from thirdeye.platforms.claude.cloud_sync import read_sync_state as read_claude_
 from thirdeye.platforms.copilot import project_install as copilot_project
 from thirdeye.platforms.cursor import install as cursor_install
 from thirdeye.platforms.cursor.cloud.cli_helpers import enable_cloud_watch
+from thirdeye.platforms.cursor.cloud.client import CursorCloudApiError
 from thirdeye.platforms.cursor.cloud.config import load_cursor_cloud_config, redact_secret_status
 from thirdeye.platforms.cursor.cloud.service import (
     cloud_watch_service_status,
@@ -31,7 +34,9 @@ from thirdeye.platforms.cursor.cloud.service import (
 )
 from thirdeye.platforms.cursor.cloud.state import count_synced_cloud_sessions
 from thirdeye.platforms.cursor.cloud.state import read_sync_state as read_agents_sync_state
+from thirdeye.platforms.cursor.cloud.sync import sync_cloud_agents
 from thirdeye.platforms.grok import install as grok_install
+from thirdeye.store import Store
 
 _SERVICE_ERRORS = (ServiceError, ValueError, OSError, subprocess.SubprocessError)
 
@@ -240,6 +245,31 @@ def _claude_watcher(config: Config) -> dict[str, Any]:
     }
 
 
+def _claude_sync(
+    config: Config, owner: str | None, all_owners: bool, since: timedelta | None
+) -> None:
+    summary = claude_commands.pull_once(config, owner=owner, all_owners=all_owners, since=since)
+    click.echo(f"  {summary}")
+
+
+def _agents_credential(config: Config) -> bool:
+    return bool(redact_secret_status(load_cursor_cloud_config(config))["has_api_key"])
+
+
+def _agents_sync(
+    config: Config, owner: str | None, all_owners: bool, since: timedelta | None
+) -> None:
+    start = None if since is None else datetime.now(UTC) - since
+    try:
+        found = sync_cloud_agents(config, since=start)
+    except (ValueError, CursorCloudApiError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(
+        f"  {found.agents_seen} agents, {found.runs_seen} runs: {found.runs_synced} synced, "
+        f"{found.runs_skipped} skipped, {found.runs_active} active, {found.runs_errored} errored"
+    )
+
+
 def _agents_start(config: Config, owner: str | None, all_owners: bool) -> None:
     try:
         current = cloud_watch_service_status(config)
@@ -271,7 +301,7 @@ def _agents_watcher(config: Config) -> dict[str, Any]:
     state = read_agents_sync_state(config.root)
     return {
         "service": _service(service),
-        "credential": bool(redact_secret_status(load_cursor_cloud_config(config))["has_api_key"]),
+        "credential": _agents_credential(config),
         "sessions": count_synced_cloud_sessions(config.root),
         "sync": {"last_run": state["last_sync_ts"], "watermark": state["high_water_ts"]},
     }
@@ -283,12 +313,28 @@ class _Watcher:
     start: Callable[[Config, str | None, bool], None]
     stop: Callable[[Config, bool], None]
     status: Callable[[Config], dict[str, Any]]
+    has_credential: Callable[[Config], bool]
+    sync: Callable[[Config, str | None, bool, timedelta | None], None]
 
 
 # Cursor and Grok Build cloud agents are read through one API, by one watcher.
 _WATCHERS = {
-    "claude": _Watcher("Logfire read token", _claude_start, _claude_stop, _claude_watcher),
-    "agents": _Watcher("Cloud API key", _agents_start, _agents_stop, _agents_watcher),
+    "claude": _Watcher(
+        "Logfire read token",
+        _claude_start,
+        _claude_stop,
+        _claude_watcher,
+        lambda config: bool(config.logfire.read_token),
+        _claude_sync,
+    ),
+    "agents": _Watcher(
+        "Cloud API key",
+        _agents_start,
+        _agents_stop,
+        _agents_watcher,
+        _agents_credential,
+        _agents_sync,
+    ),
 }
 
 
@@ -559,3 +605,57 @@ def status(project_dir: Path | None, as_json: bool, **flags: bool) -> None:
         return
     for name, report in platforms.items():
         _echo_status(name, report, repo)
+
+
+@cloud_group.command("sync", help="Pull cloud sessions into the local store once.")
+@_platform_flags
+@click.option(
+    "--since",
+    callback=claude_commands.parse_since,
+    help="Fetch from this long ago, such as 7d, 12h or 30m, instead of continuing.",
+)
+@click.option("--owner", help="Claude Code: only pull sessions sent with this owner.")
+@click.option("--all-owners", is_flag=True, help="Claude Code: ignore the saved owner filter.")
+def sync(since: timedelta | None, owner: str | None, all_owners: bool, **flags: bool) -> None:
+    named = any(flags.values())
+    names = _chosen(flags, default_all=True)
+    if owner is not None and all_owners:
+        raise click.UsageError("--owner and --all-owners cannot be used together")
+    if (owner is not None or all_owners) and "claude" not in names:
+        raise click.UsageError("--owner and --all-owners apply to Claude Code")
+    config = Config.load()
+    targets = _watchers(names)
+    if not named:
+        # With no platform named, pull whatever has been set up.
+        targets = [target for target in targets if _WATCHERS[target[0]].has_credential(config)]
+        if not targets:
+            raise click.ClickException(
+                "no cloud credentials are saved; run `thirdeye cloud add` first"
+            )
+    elif "copilot" in names:
+        click.echo("Copilot\n  Nothing to pull: Copilot cloud runs are not copied to this machine")
+    steps = _Steps()
+    for key, labels in targets:
+        click.echo(labels)
+        steps.run(_WATCHERS[key].sync, config, owner, all_owners, since)
+    steps.finish()
+
+
+@cloud_group.command("list", help="List the cloud sessions in the local store.")
+@_platform_flags
+@click.option("--since", default=None, help="Include sessions active at/after this time.")
+@click.option("--until", default=None, help="Include sessions active at/before this time.")
+@click.option("--json", "json_mode", is_flag=True, help="JSON-per-line output (default).")
+@click.option("--tree", is_flag=True, help="Human-readable tree output.")
+def list_cloud(
+    since: str | None, until: str | None, json_mode: bool, tree: bool, **flags: bool
+) -> None:
+    names = _chosen(flags, default_all=True)
+    sessions = Store(Config.load()).list_sessions(
+        tags={"cloud"},
+        since=_parse_when_or_die(since, "--since"),
+        until=_parse_when_or_die(until, "--until"),
+    )
+    for meta in sessions:
+        if meta.platform in names:
+            echo_session(meta, tree=tree)

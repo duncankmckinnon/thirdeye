@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -16,7 +15,6 @@ from thirdeye.commands import claude as claude_cmd
 from thirdeye.config import Config
 from thirdeye.platforms.claude.cloud_sync import (
     SyncResult,
-    read_default_owner,
     write_default_owner,
 )
 
@@ -85,42 +83,12 @@ def test_unusable_interval_is_a_usage_error(monkeypatch: pytest.MonkeyPatch, int
     assert calls == []
 
 
-@pytest.fixture
-def passes(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
-    calls: list[dict[str, object]] = []
-
-    def fake_sync_once(config: Config, transport: object, **kwargs: object) -> SyncResult:
-        calls.append(kwargs)
-        return SyncResult(sessions=1, events=3)
-
-    monkeypatch.setattr(claude_cmd, "sync_once", fake_sync_once)
-    return calls
-
-
-def test_sync_prints_summary(passes: list[dict[str, object]]) -> None:
-    result = run("sync")
-
-    assert result.exit_code == 0, result.output
-    assert result.output == "1 sessions, 3 events, 0 usage rows, 0 gaps\n"
-    assert passes == [{"owner": None}]
-
-
 OWNER_CASES = [
     ([], "saved"),
     (["--owner", "other"], "other"),
     (["--owner", ""], "saved"),
     (["--all-owners"], None),
 ]
-
-
-@pytest.mark.parametrize(("args", "owner"), OWNER_CASES)
-def test_sync_uses_the_saved_owner(
-    passes: list[dict[str, object]], args: list[str], owner: str | None
-) -> None:
-    write_default_owner(Config.load(), "saved")
-    assert run("sync", *args).exit_code == 0
-    assert passes == [{"owner": owner}]
-    assert read_default_owner(Config.load()) == "saved"
 
 
 @pytest.mark.parametrize(("args", "owner"), OWNER_CASES)
@@ -133,61 +101,12 @@ def test_watch_uses_the_saved_owner(
     assert [call["owner"] for call in calls] == [owner]
 
 
-@pytest.mark.parametrize("command", ["sync", "watch"])
-def test_owner_and_all_owners_exclude_each_other(
-    monkeypatch: pytest.MonkeyPatch, passes: list[dict[str, object]], command: str
-) -> None:
+def test_watch_owner_and_all_owners_exclude_each_other(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = fake_watch(monkeypatch)
-    result = run(command, "--owner", "dm", "--all-owners")
+    result = run("watch", "--owner", "dm", "--all-owners")
     assert result.exit_code == 2
     assert "--all-owners" in result.output
-    assert (calls, passes) == ([], [])
-
-
-@pytest.mark.parametrize(
-    ("text", "duration"),
-    [("7d", timedelta(days=7)), ("3h", timedelta(hours=3)), ("15m", timedelta(minutes=15))],
-)
-def test_sync_since(passes: list[dict[str, object]], text: str, duration: timedelta) -> None:
-    before = datetime.now(UTC)
-
-    result = run("sync", "--since", text, "--owner", "dm")
-
-    assert result.exit_code == 0, result.output
-    [call] = passes
-    assert call["owner"] == "dm"
-    assert before - duration <= call["since"] <= datetime.now(UTC) - duration
-
-
-@pytest.mark.parametrize("text", ["", "7", "d", "1w", "-1d", "1.5h", "7d ", "999999999999d"])
-def test_sync_rejects_bad_since(passes: list[dict[str, object]], text: str) -> None:
-    result = run("sync", "--since", text)
-
-    assert result.exit_code == 2
-    assert "--since" in result.output
-    assert passes == []
-
-
-@pytest.mark.parametrize(
-    ("error", "message"),
-    [
-        (LockTimeout("busy"), "another sync is running"),
-        (RuntimeError("no Logfire read token"), "no Logfire read token"),
-        (ConnectionError("no route to host"), "no route to host"),
-    ],
-)
-def test_sync_failures_exit_1(
-    monkeypatch: pytest.MonkeyPatch, error: Exception, message: str
-) -> None:
-    def fail(*args: object, **kwargs: object) -> None:
-        raise error
-
-    monkeypatch.setattr(claude_cmd, "sync_once", fail)
-
-    result = run("sync")
-
-    assert result.exit_code == 1
-    assert result.output == f"Error: {message}\n"
+    assert calls == []
 
 
 # -- watch ------------------------------------------------------------------
