@@ -436,9 +436,11 @@ class TestCursorSettings:
         for group_name in ("cursor", "grok"):
             res = CliRunner().invoke(main, [group_name, "--help"])
             assert res.exit_code == 0
-            for sub in ("cloud", "sync", "watch", "sync-usage", "status"):
+            for sub in ("sync", "watch", "sync-usage", "status"):
                 assert sub in res.output
-            cloud_res = CliRunner().invoke(main, [group_name, "cloud", "--help"])
-            assert cloud_res.exit_code == 0
-            for sub in ("enable", "disable", "status", "init", "remove"):
-                assert sub in cloud_res.output
+            # Cloud setup is `thirdeye cloud`, the same for every platform.
+            assert CliRunner().invoke(main, [group_name, "cloud", "--help"]).exit_code == 2
+        cloud_res = CliRunner().invoke(main, ["cloud", "--help"])
+        assert cloud_res.exit_code == 0
+        for sub in ("add", "remove", "status", "sync", "list", "watch", "setup"):
+            assert sub in cloud_res.output

@@ -37,7 +37,7 @@ def build_watch_spec(
     config: Config, *, interval: float = DEFAULT_INTERVAL_S, owner: str | None = None
 ) -> ServiceSpec:
     """Build the OS-neutral :class:`ServiceSpec` for the watcher."""
-    subargs = ["claude", "cloud", "watch", "--service", "--interval", str(interval)]
+    subargs = ["cloud", "watch", "--claude", "--service", "--interval", str(interval)]
     if owner:
         subargs += ["--owner", owner]
     return _watcher(config).build_spec(*subargs)

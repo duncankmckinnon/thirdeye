@@ -12,7 +12,7 @@ from typing import Any
 import click
 
 from thirdeye._compat.locking import LockTimeout
-from thirdeye._compat.service import ServiceError, ServiceStatus
+from thirdeye._compat.service import ServiceStatus
 from thirdeye.commands import prompts
 from thirdeye.config import Config, CursorSettings
 from thirdeye.platforms.cursor import install as cursor_install
@@ -31,7 +31,6 @@ from thirdeye.platforms.cursor.cloud.service import (
     acquire_watch_instance_lock,
     cloud_watch_service_status,
     install_cloud_watch_service,
-    uninstall_cloud_watch_service,
 )
 from thirdeye.platforms.cursor.cloud.state import count_synced_cloud_sessions, read_sync_state
 from thirdeye.platforms.cursor.cloud.sync import sync_cloud_agents
@@ -351,194 +350,6 @@ def status_cmd() -> None:
     click.echo(f"Last sync: {sync_state['last_sync_ts'] or 'none'}")
     click.echo(f"High-water timestamp: {sync_state['high_water_ts'] or 'none'}")
     _echo_service_status_lines(svc)
-
-
-@click.command(
-    name="enable",
-    help="Save Cloud API credentials and install + start the background watcher service.",
-)
-@click.option("--api-key", default=None, help="Grok Build / Cursor Cloud API key.")
-@click.option("--admin-api-key", default=None, help="Optional Admin API key for billing/usage.")
-@click.option("--api-base", default=None, help="Override Cloud API base URL.")
-@click.option(
-    "--interval",
-    type=float,
-    default=DEFAULT_SERVICE_INTERVAL_S,
-    show_default=True,
-    callback=_validate_interval,
-    help="Seconds between background polls. Must be finite and at least 0.1.",
-)
-@click.option(
-    "--no-export",
-    is_flag=True,
-    default=False,
-    help="Persist events locally without exporting turns.",
-)
-@click.option(
-    "--no-usage",
-    is_flag=True,
-    default=False,
-    help="Skip automatic Admin API usage reconciliation during background watch.",
-)
-@click.option(
-    "--reconfigure",
-    is_flag=True,
-    default=False,
-    help="Prompt for / overwrite saved Cloud credentials instead of reusing config.yaml.",
-)
-def cloud_enable_cmd(
-    api_key: str | None,
-    admin_api_key: str | None,
-    api_base: str | None,
-    interval: float,
-    no_export: bool,
-    no_usage: bool,
-    reconfigure: bool,
-) -> None:
-    config = Config.load()
-    try:
-        settings, svc = enable_cloud_watch(
-            config,
-            api_key=api_key,
-            admin_api_key=admin_api_key,
-            api_base=api_base,
-            interval=interval,
-            export=not no_export,
-            include_usage=not no_usage,
-            reconfigure=reconfigure,
-            interactive=True,
-        )
-    except (ValueError, ServiceError) as exc:
-        raise click.ClickException(str(exc)) from exc
-
-    click.echo("Saved Cloud API credentials (********)")
-    if settings.admin_api_key:
-        click.echo("Saved Admin API key (********)")
-    click.echo(f"Cloud background watcher enabled (interval={interval}s).")
-    _echo_service_status_lines(svc)
-
-
-@click.command(
-    name="disable",
-    help="Stop and remove the Cloud Agents background watcher service.",
-)
-@click.option(
-    "--clear-keys",
-    is_flag=True,
-    default=False,
-    help="Also remove saved Cloud and Admin API keys from config.yaml.",
-)
-def cloud_disable_cmd(clear_keys: bool) -> None:
-    config = Config.load()
-    try:
-        uninstall_cloud_watch_service(config)
-    except ServiceError as exc:
-        raise click.ClickException(str(exc)) from exc
-    if clear_keys:
-        config.write_cursor_settings(CursorSettings())
-        click.echo("Cleared saved Cloud API credentials.")
-    click.echo("Cloud background watcher disabled.")
-
-
-@click.command(
-    name="status",
-    help="Show Cloud API configuration, background watcher state, and sync progress.",
-)
-def cloud_status_cmd() -> None:
-    config = Config.load()
-    cloud_cfg = load_cursor_cloud_config(config)
-    secret_status = redact_secret_status(cloud_cfg)
-    sync_state = read_sync_state(config.root)
-    synced_sessions = count_synced_cloud_sessions(config.root)
-    svc = cloud_watch_service_status(config)
-
-    click.echo(f"Cloud API base: {cloud_cfg.api_base}")
-    click.echo(f"Cloud API key configured: {secret_status['has_api_key']}")
-    click.echo(f"Cloud Admin API key configured: {secret_status['has_admin_api_key']}")
-    click.echo(f"Synced cloud sessions: {synced_sessions}")
-    click.echo(f"Last sync: {sync_state['last_sync_ts'] or 'none'}")
-    click.echo(f"High-water timestamp: {sync_state['high_water_ts'] or 'none'}")
-    _echo_service_status_lines(svc)
-
-
-@click.command("init", help="Scaffold project-scoped .grok/ and .cursor/ hooks for Cloud Agents.")
-@click.option(
-    "--dir",
-    "project_dir",
-    type=click.Path(exists=True, file_okay=False, dir_okay=True, path_type=Path),
-    default=Path("."),
-    show_default=True,
-    help="Project directory containing .grok/ and .cursor/.",
-)
-@click.option(
-    "--with-environment",
-    is_flag=True,
-    default=False,
-    help="Create or update .cursor/environment.json to install thrdi.",
-)
-def cloud_init_cmd(project_dir: Path, with_environment: bool) -> None:
-    target = Path(project_dir)
-    cursor_hooks = cursor_install.CursorProjectHooks(target)
-    grok_hooks = grok_install.GrokProjectHooks(target)
-    try:
-        cursor_install._load_strict(cursor_hooks.hooks_file)
-        if with_environment:
-            cursor_hooks._prepare_environment()
-        grok_hooks.validate()
-        grok_summary = grok_hooks.install()
-        cursor_summary = cursor_hooks.install(with_environment=with_environment)
-    except ValueError as exc:
-        raise click.ClickException(str(exc)) from exc
-
-    click.echo(f"Installed Grok Cloud hook shim: {grok_summary['shim_file']}")
-    click.echo(f"Updated Grok Cloud hooks config: {grok_summary['hooks_file']}")
-    click.echo(f"Installed Cursor Cloud hook shim: {cursor_summary['shim_file']}")
-    click.echo(f"Updated Cursor hooks config: {cursor_summary['hooks_file']}")
-    if "environment_file" in cursor_summary:
-        click.echo(f"Updated Cursor environment config: {cursor_summary['environment_file']}")
-    click.echo("")
-    click.echo("Configure these Runtime Secrets in Grok Build / Cursor Cloud Agent settings:")
-    click.echo("  THIRDEYE_LOGFIRE_TOKEN=<your-logfire-write-token>")
-    click.echo("  THIRDEYE_OTEL_SYNC=1")
-    click.echo("  THIRDEYE_GROK_CLOUD=1")
-    click.echo("  THIRDEYE_CURSOR_CLOUD=1")
-    click.echo("  THIRDEYE_CURSOR_ADMIN_API_KEY=<optional-admin-api-key>")
-
-
-@click.command("remove", help="Remove project-scoped .grok/ and .cursor/ Cloud Agent hooks.")
-@click.option(
-    "--dir",
-    "project_dir",
-    type=click.Path(exists=True, file_okay=False, dir_okay=True, path_type=Path),
-    default=Path("."),
-    show_default=True,
-    help="Project directory containing .grok/ and .cursor/.",
-)
-def cloud_remove_cmd(project_dir: Path) -> None:
-    target = Path(project_dir)
-    cursor_hooks = cursor_install.CursorProjectHooks(target)
-    grok_hooks = grok_install.GrokProjectHooks(target)
-    try:
-        if cursor_hooks.hooks_file.exists():
-            cursor_install._load_strict(cursor_hooks.hooks_file)
-        grok_hooks.validate()
-        grok_hooks.uninstall()
-        cursor_hooks.uninstall()
-    except ValueError as exc:
-        raise click.ClickException(str(exc)) from exc
-
-    click.echo(f"Removed Cloud hooks from {target}")
-    if cursor_hooks.environment_file.is_file():
-        from thirdeye._compat import fsops
-
-        try:
-            env_text = fsops.read_text(cursor_hooks.environment_file, encoding="utf-8")
-        except (OSError, UnicodeError):
-            env_text = ""
-        if "thrdi" in env_text:
-            click.echo(
-                f"Note: {cursor_hooks.environment_file} still references thrdi and was left untouched."
-            )
 
 
 @click.command(

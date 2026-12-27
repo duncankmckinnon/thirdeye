@@ -149,7 +149,7 @@ thirdeye copilot enable                         # start background watcher (CLI 
 thirdeye copilot vscode install                 # configure VS Code Copilot Chat OTel file exporter
 thirdeye copilot vscode status
 thirdeye copilot vscode sync
-thirdeye copilot cloud init --with-workflow     # scaffold .github/hooks/ for Copilot Coding Agent
+thirdeye cloud add --copilot                    # scaffold .github/hooks/ for Copilot Coding Agent
 thirdeye copilot status --source-home "$COPILOT_HOME"
 thirdeye copilot sync --source-home "$COPILOT_HOME"
 thirdeye copilot reconcile
@@ -170,8 +170,8 @@ For VS Code Copilot Chat, `thirdeye copilot vscode install` enables
 `github.copilot.chat.otel.*` file export and `thirdeye copilot enable` manages a
 cross-platform background watcher (`thirdeye copilot watch --service`) that polls
 both CLI recordings and VS Code OTel JSONL output. For Copilot Coding
-Agent Cloud, `thirdeye copilot cloud init --with-workflow` installs fail-open
-`.github/hooks/thirdeye.json` + `.github/hooks/thirdeye_hook.sh` and optional
+Agent Cloud, `thirdeye cloud add --copilot` installs fail-open
+`.github/hooks/thirdeye.json` + `.github/hooks/thirdeye_hook.sh` and
 `.github/workflows/copilot-setup-steps.yml`; local sessions skip project hooks
 when user hooks are already installed, while cloud runs auto-tag sessions `cloud`
 and flush synchronously on `agentStop`/`sessionEnd`. Normal `sync` and `reconcile`
@@ -182,7 +182,7 @@ is opt-in via `thirdeye copilot sync --export` or `thirdeye copilot reconcile --
 
 `thirdeye add --claude` covers sessions on this machine. Claude Code cloud
 sessions are captured by hooks committed to the repository plus a watcher on this
-machine (`thirdeye claude cloud init`, then `thirdeye claude cloud enable`).
+machine. `thirdeye cloud add --claude` sets up both.
 `thirdeye setup` offers both once Claude Code tracing is set up. See
 [Claude Code cloud sessions](grok-and-cloud-setup.md#claude-code-cloud-sessions).
 
@@ -198,11 +198,11 @@ and explanations of how each mode works:
   service user with `THIRDEYE_LOGFIRE_TOKEN` and `THIRDEYE_OTEL_SYNC=1` for
   non-interactive Logfire export.
 - **Cloud Agents — In-VM Project Hooks**: Scaffolds `.grok/hooks/` and
-  `.cursor/hooks.json`, zero-Python `/bin/sh` fail-open shims, and optional
+  `.cursor/hooks.json`, zero-Python `/bin/sh` fail-open shims, and
   `uv` bootstrapping in `.cursor/environment.json` via
-  `thirdeye grok cloud init --with-environment` (also available as `thirdeye cursor cloud init`).
+  `thirdeye cloud add --grok --cursor`.
 - **Cloud Agents — Automatic Background Watcher & Host-Side REST/SSE Sync**:
-  `thirdeye setup` or `thirdeye grok cloud enable` persists keys in
+  `thirdeye setup` or `thirdeye cloud add --grok` persists keys in
   `~/.thirdeye/config.yaml` and installs an OS background service (`launchd` on
   macOS, `systemd --user` / detached fallback on Linux, Task Scheduler on
   Windows) running `watch --service`. You can also invoke `thirdeye grok sync`,
@@ -218,7 +218,7 @@ thirdeye list --tree               # human-readable
 thirdeye events <sid>              # events for one session
 thirdeye copilot status            # Copilot source health, pending spool/leases
 thirdeye grok status               # Grok/Cursor hooks, Cloud keys, background watcher, sync state
-thirdeye grok cloud status         # Background watcher service & Cloud sync summary
+thirdeye cloud status              # Cloud hooks, credentials, watchers & sync state, every platform
 ```
 
 `<sid>` accepts any unique prefix — usually 4-8 characters is enough.

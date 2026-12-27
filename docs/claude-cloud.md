@@ -23,15 +23,16 @@ copy.
 
 ## Set up
 
-`thirdeye setup` offers steps 1 and 3. The commands are:
+### 1. Add the hooks and start the watcher
 
-### 1. Add the hooks to a repository
+Run this at the top of the repository:
 
 ```bash
-thirdeye claude cloud init
+thirdeye cloud add --claude                # asks for a Logfire read token
+thirdeye cloud add --claude --owner NAME   # pull only that owner's sessions
 ```
 
-Commit the files it writes:
+`thirdeye setup` offers the same step. It writes three files; commit them:
 
 | File | Purpose |
 | :--- | :--- |
@@ -42,6 +43,13 @@ Commit the files it writes:
 Existing entries in `.claude/settings.json` are kept. On a machine that already
 has `thirdeye add --claude`, the repository hooks stand down, so a local session
 is recorded once.
+
+It then starts the watcher that copies sessions to this machine. The read token
+is a separate token for the same Logfire project, saved in
+`~/.thirdeye/config.yaml`. The watcher runs as a `launchd` agent on macOS, a
+`systemd --user` service on Linux, and a Task Scheduler entry on Windows. In
+further repositories the watcher is already running, so the command only writes
+the hooks.
 
 ### 2. Configure the cloud environment
 
@@ -60,27 +68,16 @@ Everyone who can use the environment can read its variables, so use a write-only
 token there. Set `THIRDEYE_CLOUD_OWNER` when several people send to one Logfire
 project and each wants only their own sessions.
 
-### 3. Start the watcher
+### 3. Check it
 
 ```bash
-thirdeye claude cloud enable                # asks for a Logfire read token
-thirdeye claude cloud enable --owner NAME   # pull only that owner's sessions
-```
-
-The read token is a separate token for the same project. It is saved in
-`~/.thirdeye/config.yaml`. The watcher runs as a `launchd` agent on macOS, a
-`systemd --user` service on Linux, and a Task Scheduler entry on Windows.
-
-### 4. Check it
-
-```bash
-thirdeye claude cloud status
+thirdeye cloud status --claude
 ```
 
 Then start a new cloud session, let it finish a turn, and look for it:
 
 ```bash
-thirdeye list --tag cloud
+thirdeye cloud list --claude --tree
 ```
 
 ## A whole environment at once
@@ -90,7 +87,7 @@ uses a cloud environment, paste a setup script into the environment's **Setup
 script** field:
 
 ```bash
-thirdeye claude cloud setup-script
+thirdeye cloud setup --claude
 ```
 
 The script goes to standard output, so it can be piped to the clipboard. It
@@ -98,13 +95,19 @@ installs thirdeye in the VM and adds the hooks there, and nothing is committed t
 the repositories. A repository that also has the repository hooks is still
 recorded once.
 
-Steps 2 and 3 above still apply. To confirm the script works by itself, start a
-session in a repository that does not have the repository hooks.
+Step 2 above still applies. Start the watcher without writing repository hooks:
+
+```bash
+thirdeye cloud add --claude --no-hooks
+```
+
+To confirm the script works by itself, start a session in a repository that does
+not have the repository hooks.
 
 `--package` chooses what the VM installs, for a version that is not on PyPI:
 
 ```bash
-thirdeye claude cloud setup-script --package "thrdi @ git+https://github.com/duncankmckinnon/thirdeye.git@main"
+thirdeye cloud setup --claude --package "thrdi @ git+https://github.com/duncankmckinnon/thirdeye.git@main"
 ```
 
 The host it downloads from must be allowed in the environment's network access.
@@ -113,24 +116,30 @@ The host it downloads from must be allowed in the environment's network access.
 
 | Command | Does |
 | :--- | :--- |
-| `thirdeye claude cloud init` | Add the hooks to a repository. |
-| `thirdeye claude cloud remove` | Remove them. |
-| `thirdeye claude cloud enable` | Save a read token and start the watcher. |
-| `thirdeye claude cloud disable` | Stop and remove the watcher. |
-| `thirdeye claude cloud status` | Show hooks, watcher, and sync state. |
-| `thirdeye claude cloud sync` | Pull cloud sessions once. |
-| `thirdeye claude cloud watch` | Pull on an interval in the foreground. |
-| `thirdeye claude cloud setup-script` | Print the environment setup script. |
+| `thirdeye cloud add --claude` | Add the hooks and start the watcher. |
+| `thirdeye cloud remove --claude` | Remove the hooks. |
+| `thirdeye cloud status --claude` | Show hooks, watcher, and sync state. |
+| `thirdeye cloud sync --claude` | Pull cloud sessions once. |
+| `thirdeye cloud list --claude` | List the cloud sessions stored locally. |
+| `thirdeye cloud watch --claude` | Pull on an interval in the foreground. |
+| `thirdeye cloud setup --claude` | Print the environment setup script. |
 
-- `init`, `remove`, and `status` take `--dir` for a repository other than the
+- Every `thirdeye cloud` command takes other platform flags (`--cursor`,
+  `--grok`, `--copilot`) alongside `--claude`. `status`, `sync`, and `list`
+  cover every platform when none is named.
+- `add`, `remove`, and `status` take `--dir` for a repository other than the
   current directory.
-- `enable` and `watch` take `--interval` in seconds (default 30, minimum 5).
+- `add --no-watcher` only writes the hooks; `add --no-hooks` only starts the
+  watcher.
+- `add --owner NAME` sets the owner filter and `add --all-owners` clears it.
+- `remove --watcher` also stops the watcher, and `--clear-credentials` removes
+  the saved read token with it. `remove --watcher --no-hooks` leaves the
+  repository alone. To replace a token, clear it and run `add` again.
 - `sync` and `watch` take `--owner NAME` or `--all-owners`; without either they
-  use the owner given to `enable`.
+  use the owner given to `add`.
 - `sync --since 7d` fetches from that long ago instead of continuing from the
   last pass.
-- `disable --clear-token` also removes the saved read token. Run it before
-  `enable` to replace a token.
+- `watch` takes `--interval` in seconds (default 30, minimum 5).
 
 ## What is covered
 
@@ -141,9 +150,9 @@ The host it downloads from must be allowed in the environment's network access.
 
 ## When a session does not arrive
 
-1. `thirdeye claude cloud status` shows whether the hooks, read token, and
+1. `thirdeye cloud status --claude` shows whether the hooks, read token, and
    watcher are in place, and the last error from a sync.
-2. `thirdeye claude cloud sync --since 1h` pulls once and prints what it found.
+2. `thirdeye cloud sync --claude --since 1h` pulls once and prints what it found.
 3. Check that the hook files are on the branch the session checked out.
 4. Check the variable names and the allowed Logfire host in the environment.
 5. `~/.thirdeye/logs/usage-errors.jsonl` holds recent capture and export errors.

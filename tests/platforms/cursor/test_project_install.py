@@ -630,13 +630,13 @@ def test_cli_cursor_cloud_init_and_remove(tmp_path: Path) -> None:
 
     missing_res = runner.invoke(
         main,
-        ["cursor", "cloud", "init", "--dir", str(tmp_path / "does-not-exist")],
+        ["cloud", "add", "--cursor", "--no-watcher", "--dir", str(tmp_path / "does-not-exist")],
     )
     assert missing_res.exit_code != 0
 
     init_res = runner.invoke(
         main,
-        ["cursor", "cloud", "init", "--dir", str(project_dir), "--with-environment"],
+        ["cloud", "add", "--cursor", "--no-watcher", "--dir", str(project_dir)],
     )
     assert init_res.exit_code == 0, init_res.output
     assert "THIRDEYE_LOGFIRE_TOKEN" in init_res.output
@@ -650,7 +650,7 @@ def test_cli_cursor_cloud_init_and_remove(tmp_path: Path) -> None:
 
     remove_res = runner.invoke(
         main,
-        ["cursor", "cloud", "remove", "--dir", str(project_dir)],
+        ["cloud", "remove", "--cursor", "--dir", str(project_dir)],
     )
     assert remove_res.exit_code == 0, remove_res.output
     assert "left untouched" in remove_res.output
@@ -663,12 +663,14 @@ def test_cli_cursor_cloud_init_and_remove(tmp_path: Path) -> None:
     hooks.hooks_file.parent.mkdir(parents=True, exist_ok=True)
     jsonc_bytes = b'// comment\n{"version": 1, "hooks": {}}\n'
     hooks.hooks_file.write_bytes(jsonc_bytes)
-    bad_init = runner.invoke(main, ["cursor", "cloud", "init", "--dir", str(project_dir)])
+    bad_init = runner.invoke(
+        main, ["cloud", "add", "--cursor", "--no-watcher", "--dir", str(project_dir)]
+    )
     assert bad_init.exit_code != 0
     assert "Invalid JSON" in bad_init.output
     assert hooks.hooks_file.read_bytes() == jsonc_bytes
 
-    bad_remove = runner.invoke(main, ["cursor", "cloud", "remove", "--dir", str(project_dir)])
+    bad_remove = runner.invoke(main, ["cloud", "remove", "--cursor", "--dir", str(project_dir)])
     assert bad_remove.exit_code != 0
     assert "Invalid JSON" in bad_remove.output
     assert hooks.hooks_file.read_bytes() == jsonc_bytes

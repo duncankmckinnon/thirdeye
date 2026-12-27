@@ -265,14 +265,14 @@ def test_grok_should_skip_project_hook_and_cloud_tagging(
     assert exported[0][1]["attributes"]["grok.hosting"] == "cloud"
 
 
-def test_cli_grok_cloud_init_and_remove_scaffolds_both_harnesses_atomically(tmp_path: Path) -> None:
+def test_cli_cloud_add_and_remove_scaffold_both_harnesses(tmp_path: Path) -> None:
     runner = CliRunner()
     project_dir = tmp_path / "repo"
     project_dir.mkdir()
 
     init_res = runner.invoke(
         main,
-        ["grok", "cloud", "init", "--dir", str(project_dir), "--with-environment"],
+        ["cloud", "add", "--grok", "--cursor", "--no-watcher", "--dir", str(project_dir)],
     )
     assert init_res.exit_code == 0, init_res.output
     assert "THIRDEYE_GROK_CLOUD=1" in init_res.output
@@ -284,16 +284,22 @@ def test_cli_grok_cloud_init_and_remove_scaffolds_both_harnesses_atomically(tmp_
     assert cursor_hooks.is_installed()
     assert cursor_hooks.environment_file.is_file()
 
-    remove_res = runner.invoke(main, ["grok", "cloud", "remove", "--dir", str(project_dir)])
+    remove_res = runner.invoke(
+        main, ["cloud", "remove", "--grok", "--cursor", "--dir", str(project_dir)]
+    )
     assert remove_res.exit_code == 0, remove_res.output
     assert "left untouched" in remove_res.output
     assert not grok_hooks.is_installed()
     assert not cursor_hooks.is_installed()
 
-    # Corrupt .grok/hooks/thirdeye.json must abort before writing .cursor/hooks.json!
+    # A corrupt .grok/hooks/thirdeye.json is reported and left as it is.
     grok_hooks.hooks_file.parent.mkdir(parents=True, exist_ok=True)
-    grok_hooks.hooks_file.write_bytes(b"// invalid jsonc\n{}\n")
-    bad_res = runner.invoke(main, ["grok", "cloud", "init", "--dir", str(project_dir)])
+    corrupt = b"// invalid jsonc\n{}\n"
+    grok_hooks.hooks_file.write_bytes(corrupt)
+    bad_res = runner.invoke(
+        main, ["cloud", "add", "--grok", "--no-watcher", "--dir", str(project_dir)]
+    )
     assert bad_res.exit_code != 0
     assert "Invalid JSON" in bad_res.output
+    assert grok_hooks.hooks_file.read_bytes() == corrupt
     assert not cursor_hooks.hooks_file.exists()

@@ -10,8 +10,8 @@ Code, see [Claude Code cloud sessions](#claude-code-cloud-sessions).
 | :--- | :--- | :--- | :--- |
 | **1. Local Grok Build CLI** | Developer workstation (`grok` CLI) | `thirdeye add --grok` | No (persists to `<thirdeye_home>`) |
 | **2. Headless / Persistent Linux VM (Grok Bot)** | Long-lived VM or service account | `thirdeye add --grok` + `THIRDEYE_LOGFIRE_TOKEN` | Recommended (no interactive OAuth) |
-| **3. Cloud Agents — In-VM Project Hooks** | Ephemeral Cloud Agent VMs | `thirdeye grok cloud init --with-environment` + Runtime Secrets | Yes (`THIRDEYE_LOGFIRE_TOKEN` + `THIRDEYE_OTEL_SYNC=1`) |
-| **4. Cloud Agents — Automatic Background Watcher & Host Sync** | Operator laptop or collector host | `thirdeye setup` or `thirdeye grok cloud enable` (`watch --service`) | Optional (`--no-export` skips Logfire) |
+| **3. Cloud Agents — In-VM Project Hooks** | Ephemeral Cloud Agent VMs | `thirdeye cloud add --grok --cursor` + Runtime Secrets | Yes (`THIRDEYE_LOGFIRE_TOKEN` + `THIRDEYE_OTEL_SYNC=1`) |
+| **4. Cloud Agents — Automatic Background Watcher & Host Sync** | Operator laptop or collector host | `thirdeye setup` or `thirdeye cloud add --grok` (`watch --service`) | Optional (`--no-export` skips Logfire) |
 
 ---
 
@@ -116,13 +116,13 @@ VM tears down.
 ### Setup in the repository
 
 ```bash
-thirdeye grok cloud init --dir /path/to/repo --with-environment
+thirdeye cloud add --grok --cursor --dir /path/to/repo   # --no-watcher writes the hooks only
 ```
 
 Commit the scaffolded `.grok/hooks/` and `.cursor/` files
 (`.grok/hooks/thirdeye.json`, `.grok/hooks/thirdeye_hook.sh`,
 `.cursor/hooks.json`, `.cursor/hooks/thirdeye_hook.sh`, and
-`.cursor/environment.json`) to your repository's default branch. (`thirdeye cursor cloud init` is an identical compatibility alias.)
+`.cursor/environment.json`) to your repository's default branch. Name `--grok`, `--cursor`, or both; either writes `.cursor/environment.json`.
 
 ### What it installs & why
 
@@ -146,7 +146,7 @@ Commit the scaffolded `.grok/hooks/` and `.cursor/` files
   when found, and otherwise returns valid permissive JSON so contributors without
   `thrdi` are never blocked. Also cleans up any legacy `thirdeye_hook.py` shim on
   reinstall.
-- **`.cursor/environment.json` (`--with-environment`)**: Creates or chains onto
+- **`.cursor/environment.json` (skipped with `--no-install`)**: Creates or chains onto
   existing `install` commands (while preserving `start` and other keys) a
   subshell step that prepends `$HOME/.local/bin:$HOME/.cargo/bin` to `PATH`,
   bootstraps `uv` from `https://astral.sh/uv/install.sh` (`curl` or `wget`) if
@@ -171,7 +171,7 @@ Commit the scaffolded `.grok/hooks/` and `.cursor/` files
 ### Remove project hooks
 
 ```bash
-thirdeye grok cloud remove --dir /path/to/repo
+thirdeye cloud remove --grok --cursor --dir /path/to/repo
 ```
 
 Removes `thirdeye`'s entries and shims from both `.grok/hooks/` and `.cursor/`.
@@ -191,9 +191,9 @@ keeping a terminal open or requiring in-VM hooks.
 Run `thirdeye setup` and confirm the Cloud Agents prompt, or enable it directly:
 
 ```bash
-thirdeye grok cloud enable [--api-key KEY] [--admin-api-key ADMIN_KEY] [--interval 15]
-thirdeye grok cloud status
-thirdeye grok cloud disable [--clear-keys]
+thirdeye cloud add --grok --no-hooks      # prompts for the Cloud API key and an optional Admin API key
+thirdeye cloud status --grok
+thirdeye cloud remove --grok --watcher --no-hooks   # --clear-credentials also removes the saved keys
 ```
 
 *(Every `thirdeye grok ...` subcommand is also available under `thirdeye cursor ...`.)*
@@ -206,7 +206,7 @@ How the background watcher runs:
 
 ### Configure API credentials
 
-Set credentials via `thirdeye grok cloud enable` (persisted with `0600`
+Set credentials at the `thirdeye cloud add --grok` prompt (persisted with `0600`
 permissions under `cursor:` in `<thirdeye_home>/config.yaml`) or environment
 variables:
 
@@ -265,10 +265,10 @@ local store.
 
 ### Setup
 
-**1. Add the hooks to the repository:**
+**1. Add the hooks to the repository and start the watcher:**
 
 ```bash
-thirdeye claude cloud init --dir /path/to/repo   # --dir defaults to the current directory
+thirdeye cloud add --claude --dir /path/to/repo   # --dir defaults to the current directory
 ```
 
 Run it at the top of the repository. Commit `.claude/settings.json`,
@@ -281,14 +281,14 @@ To cover every repository that uses a cloud environment, use the environment's
 setup script in place of this step:
 
 ```bash
-thirdeye claude cloud setup-script                    # prints the script to paste
-thirdeye claude cloud setup-script --package SPEC     # install a pip requirement or URL instead of thrdi
+thirdeye cloud setup --claude                    # prints the script to paste
+thirdeye cloud setup --claude --package SPEC     # install a pip requirement or URL instead of thrdi
 ```
 
 Paste the output into the environment's "Setup script". It runs once before
 Claude Code starts, installs thirdeye into `/usr/local/bin`, and runs
 `thirdeye add --claude` in the VM. Nothing is committed to the repositories.
-When a repository also has the hooks from `init`, those record the session and
+When a repository also has the hooks from `cloud add`, those record the session and
 the VM's own hooks stand down, so each event is stored once.
 
 **2. Configure the Claude Code cloud environment:**
@@ -305,20 +305,19 @@ the VM's own hooks stand down, so each event is stored once.
 Anyone who can use the environment can read its variables, so use a write-only
 token. Self-hosted Logfire is not supported for cloud capture.
 
-**3. Start the watcher on your machine**, with a read token for the same Logfire
-project:
+**3. The watcher on your machine** is started by step 1, which prompts for a
+read token for the same Logfire project when none is saved:
 
 ```bash
-thirdeye claude cloud enable                     # prompts for the read token
-thirdeye claude cloud enable --owner NAME        # only sessions from this THIRDEYE_CLOUD_OWNER
+thirdeye cloud add --claude --no-hooks           # watcher only, for the environment setup script route
+thirdeye cloud add --claude --owner NAME         # only sessions from this THIRDEYE_CLOUD_OWNER
 ```
 
 The token is saved as `logfire.read_token` in `<thirdeye_home>/config.yaml`, and
-the watcher runs as an OS background service. It pulls every 30 seconds;
-`--interval` changes this, with a minimum of 5.
+the watcher runs as an OS background service. It pulls every 30 seconds.
 
 `--owner` is saved as well, so `sync`, `watch`, and `status` use the same filter.
-Running `enable` again without `--owner` clears it.
+`thirdeye cloud add --claude --all-owners` clears it.
 
 ### What arrives locally
 
@@ -338,23 +337,23 @@ stand down, so each event is recorded once.
 ### Commands
 
 ```bash
-thirdeye claude cloud status            # hooks, read token, watcher, sync state (--json)
-thirdeye claude cloud sync              # pull once
-thirdeye claude cloud sync --since 7d   # re-read from 7 days ago (also 12h, 30m)
-thirdeye claude cloud sync --all-owners # pull every session, ignoring the saved owner
-thirdeye claude cloud watch             # pull on an interval in the foreground
-thirdeye claude cloud disable           # stop the watcher (--clear-token removes the token)
-thirdeye claude cloud remove            # remove the hooks from the repository
+thirdeye cloud status --claude          # hooks, read token, watcher, sync state (--json)
+thirdeye cloud sync --claude              # pull once
+thirdeye cloud sync --claude --since 7d   # re-read from 7 days ago (also 12h, 30m)
+thirdeye cloud sync --claude --all-owners # pull every session, ignoring the saved owner
+thirdeye cloud watch --claude             # pull on an interval in the foreground
+thirdeye cloud remove --claude          # remove the hooks from the repository
+thirdeye cloud remove --claude --watcher --no-hooks   # stop the watcher (--clear-credentials removes the token)
 ```
 
 `sync` and `watch` accept `--owner NAME` or `--all-owners`. With neither, they
-use the owner saved by `enable`, or pull every session if there is none.
+use the owner saved by `cloud add`, or pull every session if there is none.
 
 ### Troubleshooting
 
 A cloud session does not appear locally:
 
-- Run `thirdeye claude cloud status` in the repository. It reports whether the
+- Run `thirdeye cloud status --claude` in the repository. It reports whether the
   hooks are installed, whether a read token is present, whether the watcher is
   running, and the last sync error.
 - Confirm that `.claude/settings.json`, `.claude/hooks/thirdeye_hook.sh`, and
@@ -366,7 +365,7 @@ A cloud session does not appear locally:
 - Confirm that the write and read tokens belong to the same Logfire project.
 - If `status` shows an owner filter, confirm that `THIRDEYE_CLOUD_OWNER` matches
   it.
-- Run `thirdeye claude cloud sync --since 7d` to pull again. The first pass
+- Run `thirdeye cloud sync --claude --since 7d` to pull again. The first pass
   reaches back 7 days; use a longer `--since` for older sessions. The saved
   owner applies here too. Add `--all-owners` only to pull everyone's sessions
   from a shared Logfire project into your local store.
@@ -379,7 +378,7 @@ A cloud session does not appear locally:
 
 Other cases:
 
-- `status` reports `watcher : not installed`: run `thirdeye claude cloud enable`.
+- `status` reports `watcher      : not installed`: run `thirdeye cloud add --claude --no-hooks`.
 - `synced up to` covers passes with the owner filter that `status` shows. Each
   filter keeps its own position.
 - A `cloud_gap` event marks a range of records that had not arrived after 10

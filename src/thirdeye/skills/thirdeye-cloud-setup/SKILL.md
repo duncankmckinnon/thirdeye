@@ -17,12 +17,15 @@ real session has come through:
 
 ## Rules for every platform
 
-- Inspect before changing: run the platform's `status` command first.
+- Inspect before changing: run `thirdeye cloud status` first.
+- `thirdeye cloud add --<platform>` does parts 1 and 3 for each platform named,
+  and prints the names for part 2.
 - Never ask for a token in chat, put one in a command argument (the `--read-token`
   and `--api-key` options included), print one, or commit one. Cloud-side
   secrets are typed by the user into the provider's settings page.
-- `enable` commands ask for their token at a hidden prompt, which your shell
-  cannot answer. Give the user the command to run in their own terminal.
+- `thirdeye cloud add` asks for a missing token at a hidden prompt, which your
+  shell cannot answer. Run it with `--no-watcher` to write the hooks yourself,
+  and give the user the `--no-hooks` command to run in their own terminal.
 - If the user pastes a token into the chat, do not use it. Tell them it is now
   in the transcript, and to revoke it and create a new one.
 - You cannot edit a cloud provider's settings. Hand those steps to the user as
@@ -53,8 +56,8 @@ plain OpenTelemetry endpoint receives traces but gives no local copy.
 
 | Route | Command | Covers |
 | :--- | :--- | :--- |
-| Repository hooks | `thirdeye claude cloud init` (run at the repo root) | That repo's single-repo sessions. The documented route. |
-| Environment setup script | `thirdeye claude cloud setup-script` | Every repo using that cloud environment. Depends on Claude Code running hooks installed inside the VM, which is not documented. |
+| Repository hooks | `thirdeye cloud add --claude` (run at the repo root) | That repo's single-repo sessions. The documented route. |
+| Environment setup script | `thirdeye cloud setup --claude` | Every repo using that cloud environment. Depends on Claude Code running hooks installed inside the VM, which is not documented. |
 
 Default to repository hooks. Offer the environment script when the user wants
 all repos covered, say plainly that it is the less certain route, and keep the
@@ -63,13 +66,13 @@ script alone. Using both is safe: an event is stored once.
 
 - Repository hooks: commit `.claude/settings.json`,
   `.claude/hooks/thirdeye_hook.sh` and `.claude/hooks/.gitattributes`. If
-  `init` warns that `.claude/` is git-ignored, tell the user; the hooks cannot
+  `add` warns that `.claude/` is git-ignored, tell the user; the hooks cannot
   reach the cloud until those files are tracked.
 - Environment script: the script is printed on stdout. Give it to the user to
   paste into the environment's **Setup script** at claude.ai/code. An
   environment rebuilds when its script changes.
 - If the installed thirdeye is newer than the published `thrdi` (a development
-  build), the VM needs the same build: `setup-script --package "<pip spec or URL>"`,
+  build), the VM needs the same build: `cloud setup --claude --package "<pip spec or URL>"`,
   and the host it downloads from must be allowed in network access.
 
 **2. Way out — user does this in the cloud environment's settings:**
@@ -85,26 +88,31 @@ must be write-only.
 
 **3. Arrival — on this machine:**
 
+`thirdeye cloud add --claude` starts the watcher after writing the hooks. It
+prompts for a Logfire READ token for the same project, which the user types.
+
 ```bash
-thirdeye claude cloud enable                 # prompts for a Logfire READ token for the same project
-thirdeye claude cloud enable --owner NAME    # only if THIRDEYE_CLOUD_OWNER was set
+thirdeye cloud add --claude --no-hooks       # environment-script route: watcher only
+thirdeye cloud add --claude --owner NAME     # only if THIRDEYE_CLOUD_OWNER was set
 ```
 
 The read token is a different token from the write token. `thirdeye setup`
 offers this step too. A saved read token is reused without a prompt; to replace
-one, run `thirdeye claude cloud disable --clear-token` first.
+one, run `thirdeye cloud remove --claude --watcher --no-hooks --clear-credentials`
+first.
 
-**Check:** `thirdeye claude cloud status`, then verify with a real session (below).
+**Check:** `thirdeye cloud status --claude`, then verify with a real session (below).
 To prove the environment script on its own, the test session must be in a repo
 that does not have the repository hooks.
-If nothing arrives: `thirdeye claude cloud sync --since 1h` pulls once and
+If nothing arrives: `thirdeye cloud sync --claude --since 1h` pulls once and
 prints what it found.
 
 ## Cursor and Grok Build
 
 Every `thirdeye grok ...` command also exists as `thirdeye cursor ...`.
 
-**1. Capture:** `thirdeye grok cloud init --with-environment` at the repo root.
+**1. Capture:** `thirdeye cloud add --cursor --grok` at the repo root (either
+flag alone covers one of them).
 Commit the `.grok/hooks/` and `.cursor/` files it writes, including
 `.cursor/environment.json`, which installs thirdeye in the VM.
 
@@ -119,19 +127,20 @@ Commit the `.grok/hooks/` and `.cursor/` files it writes, including
 
 If the agent's outbound network is restricted, the Logfire host must be allowed.
 
-**3. Arrival:** `thirdeye grok cloud enable` prompts for a Cloud API key (and an
+**3. Arrival:** the same `thirdeye cloud add` prompts for a Cloud API key (and an
 optional Admin API key for usage and cost) and starts the watcher, which pulls
 runs over the provider's API. This part works without the in-VM hooks and
 without Logfire; the hooks add detail the API does not carry.
 
-**Check:** `thirdeye grok cloud status`; `thirdeye grok sync` pulls once.
+**Check:** `thirdeye cloud status --cursor --grok`; `thirdeye cloud sync --grok` pulls once.
 
 ## Copilot
 
-**1. Capture:** `thirdeye copilot cloud init --with-workflow` at the repo root.
+**1. Capture:** `thirdeye cloud add --copilot` at the repo root.
 Commit `.github/hooks/thirdeye.json`, `.github/hooks/thirdeye_hook.sh` and
 `.github/workflows/copilot-setup-steps.yml`. If the repo already has its own
-`copilot-setup-steps.yml`, do not pass `--force`; show the user the conflict.
+`copilot-setup-steps.yml`, thirdeye leaves it alone; show the user the conflict
+and the install step to add to it.
 
 **2. Way out — user adds these to the repository's Copilot agent environment:**
 `THIRDEYE_LOGFIRE_TOKEN` (a Logfire write token) as a secret, and allows the
