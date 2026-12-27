@@ -1,4 +1,4 @@
-"""`thirdeye claude cloud`: pull Claude Code cloud sessions. `thirdeye cloud` sets them up."""
+"""The Claude Code half of `thirdeye cloud`: its watcher, sync and setup script."""
 
 from __future__ import annotations
 
@@ -116,30 +116,6 @@ def parse_since(ctx: click.Context, param: click.Parameter, value: str | None) -
     raise click.BadParameter("use a number of days, hours or minutes, such as 7d, 12h or 30m")
 
 
-def _check_interval(ctx: click.Context, param: click.Parameter, value: float) -> float:
-    if not math.isfinite(value) or value < MIN_INTERVAL_S:
-        raise click.BadParameter(f"must be a finite number of at least {MIN_INTERVAL_S:g} seconds")
-    return value
-
-
-_interval_option = click.option(
-    "--interval",
-    type=float,
-    default=DEFAULT_INTERVAL_S,
-    show_default=True,
-    callback=_check_interval,
-    help=f"Seconds between passes, at least {MIN_INTERVAL_S:g}.",
-)
-_owner_option = click.option(
-    "--owner",
-    help="Only pull sessions sent with this THIRDEYE_CLOUD_OWNER. "
-    "Defaults to the one given to enable.",
-)
-_all_owners_option = click.option(
-    "--all-owners", is_flag=True, help="Pull every session, whatever owner enable was given."
-)
-
-
 def _owner_filter(config: Config, owner: str | None, all_owners: bool) -> str | None:
     if all_owners:
         if owner is not None:
@@ -175,16 +151,6 @@ class _PassLog:
         )
 
 
-@click.group(name="claude", help="Claude Code features beyond local tracing.")
-def claude_group() -> None:
-    pass
-
-
-@claude_group.group(name="cloud", help="Capture Claude Code cloud sessions through Logfire.")
-def cloud_group() -> None:
-    pass
-
-
 _SETUP_SCRIPT_NOTES = """\
 Paste the script into your Claude Code cloud environment's "Setup script" (claude.ai/code,
 environment settings). In the same settings:
@@ -193,24 +159,14 @@ environment settings). In the same settings:
 Then on this machine:  thirdeye cloud add --claude --no-hooks"""
 
 
-@cloud_group.command(
-    "setup-script",
-    help="Print a setup script that captures every session in a cloud environment.",
-)
-@click.option(
-    "--package",
-    default=DEFAULT_PACKAGE,
-    show_default=True,
-    help="What to install in the VM: a pip requirement or URL.",
-)
-def setup_script(package: str) -> None:
+def setup_script(package: str | None) -> tuple[str, str]:
+    """The script for a cloud environment's setup field, and where it goes."""
     try:
-        script = render_setup_script(package)
+        return render_setup_script(
+            DEFAULT_PACKAGE if package is None else package
+        ), _SETUP_SCRIPT_NOTES
     except ValueError as exc:
         raise click.BadParameter(str(exc), param_hint="--package") from exc
-    # Only the script goes to stdout, so it can be piped to a file or the clipboard.
-    click.echo(script, nl=False)
-    click.echo(_SETUP_SCRIPT_NOTES, err=True)
 
 
 def enable_cloud_capture(
@@ -262,12 +218,15 @@ def pull_once(
     return _summary(result)
 
 
-@cloud_group.command("watch", help="Pull cloud sessions on an interval until interrupted.")
-@_interval_option
-@_owner_option
-@_all_owners_option
-@click.option("--service", is_flag=True, help="Run quietly, as the background service does.")
-def watch_command(interval: float, owner: str | None, all_owners: bool, service: bool) -> None:
+def run_watch(interval: float | None, owner: str | None, all_owners: bool, service: bool) -> None:
+    """Pull cloud sessions on an interval until interrupted."""
+    if interval is None:
+        interval = DEFAULT_INTERVAL_S
+    if not math.isfinite(interval) or interval < MIN_INTERVAL_S:
+        raise click.BadParameter(
+            f"must be a finite number of at least {MIN_INTERVAL_S:g} seconds",
+            param_hint="--interval",
+        )
     config = Config.load()
     owner = _owner_filter(config, owner, all_owners)
     pass_log = _PassLog(config.root)

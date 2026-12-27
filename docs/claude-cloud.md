@@ -87,7 +87,7 @@ uses a cloud environment, paste a setup script into the environment's **Setup
 script** field:
 
 ```bash
-thirdeye claude cloud setup-script
+thirdeye cloud setup --claude
 ```
 
 The script goes to standard output, so it can be piped to the clipboard. It
@@ -107,7 +107,7 @@ not have the repository hooks.
 `--package` chooses what the VM installs, for a version that is not on PyPI:
 
 ```bash
-thirdeye claude cloud setup-script --package "thrdi @ git+https://github.com/duncankmckinnon/thirdeye.git@main"
+thirdeye cloud setup --claude --package "thrdi @ git+https://github.com/duncankmckinnon/thirdeye.git@main"
 ```
 
 The host it downloads from must be allowed in the environment's network access.
@@ -121,8 +121,8 @@ The host it downloads from must be allowed in the environment's network access.
 | `thirdeye cloud status --claude` | Show hooks, watcher, and sync state. |
 | `thirdeye cloud sync --claude` | Pull cloud sessions once. |
 | `thirdeye cloud list --claude` | List the cloud sessions stored locally. |
-| `thirdeye claude cloud watch` | Pull on an interval in the foreground. |
-| `thirdeye claude cloud setup-script` | Print the environment setup script. |
+| `thirdeye cloud watch --claude` | Pull on an interval in the foreground. |
+| `thirdeye cloud setup --claude` | Print the environment setup script. |
 
 - Every `thirdeye cloud` command takes other platform flags (`--cursor`,
   `--grok`, `--copilot`) alongside `--claude`. `status`, `sync`, and `list`

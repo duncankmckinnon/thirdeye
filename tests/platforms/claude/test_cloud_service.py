@@ -95,9 +95,9 @@ def _save_read_token(config: Config) -> None:
 def test_spec_argv_and_owner(config: Config) -> None:
     spec = build_watch_spec(config, interval=45, owner="dm")
     assert list(spec.argv[-8:]) == [
-        "claude",
         "cloud",
         "watch",
+        "--claude",
         "--service",
         "--interval",
         "45",

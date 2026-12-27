@@ -39,10 +39,9 @@ thirdeye cloud add --claude --no-watcher   # hooks only (--no-hooks: watcher onl
 thirdeye cloud status                      # hooks, credentials, watchers, and sync state
 thirdeye cloud sync --since 7d             # pull once, re-reading the last 7 days
 thirdeye cloud list --tree                 # cloud sessions in the local store
+thirdeye cloud watch --claude              # pull on an interval in the foreground (one watcher at a time)
+thirdeye cloud setup --claude              # print what installs thirdeye in that platform's cloud environment
 thirdeye cloud remove --claude             # remove hooks (--watcher also stops the watcher)
-
-# Claude Code cloud sessions (through Logfire)
-thirdeye claude cloud setup-script    # print a setup script for a whole cloud environment
 
 # Grok Build / Cursor Cloud Agents: platform-specific options (REST/SSE sync, Admin usage)
 thirdeye grok cloud enable            # persist Cloud API keys and start OS background watcher

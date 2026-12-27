@@ -1,4 +1,4 @@
-"""`thirdeye claude cloud` commands, with a fake Logfire layer."""
+"""The Claude Code side of `thirdeye cloud watch` and `setup`, with a fake Logfire layer."""
 
 from __future__ import annotations
 
@@ -53,7 +53,8 @@ def transport(monkeypatch: pytest.MonkeyPatch) -> type[FakeTransport]:
 
 
 def run(*args: str, **kwargs: object):
-    return CliRunner().invoke(main, ["claude", "cloud", *args], **kwargs)
+    command, *rest = args
+    return CliRunner().invoke(main, ["cloud", command, "--claude", *rest], **kwargs)
 
 
 def save_read_token(token: str) -> None:
@@ -233,7 +234,7 @@ def test_watch_second_instance_exits_1(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_setup_script_prints_only_the_script_on_stdout() -> None:
-    result = CliRunner().invoke(main, ["claude", "cloud", "setup-script"])
+    result = run("setup")
 
     assert result.exit_code == 0, result.stderr
     assert result.stdout.startswith("#!/bin/sh\n") and result.stdout.endswith("exit 0\n")
@@ -245,7 +246,7 @@ def test_setup_script_prints_only_the_script_on_stdout() -> None:
 
 def test_setup_script_quotes_the_package() -> None:
     package = "thrdi @ git+https://example.com/x.git@feat/a; echo $(pwned)"
-    result = CliRunner().invoke(main, ["claude", "cloud", "setup-script", "--package", package])
+    result = run("setup", "--package", package)
 
     assert result.exit_code == 0, result.stderr
     assert (
@@ -255,6 +256,6 @@ def test_setup_script_quotes_the_package() -> None:
 
 @pytest.mark.parametrize("package", ["", "  ", "a\nb"])
 def test_setup_script_rejects_an_unusable_package(package: str) -> None:
-    result = CliRunner().invoke(main, ["claude", "cloud", "setup-script", "--package", package])
+    result = run("setup", "--package", package)
     assert result.exit_code != 0
     assert "--package" in result.output

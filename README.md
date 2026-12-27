@@ -118,6 +118,8 @@ thirdeye cloud add --claude --cursor --grok --copilot   # any of the four
 thirdeye cloud status                                   # hooks, watchers, and sync state
 thirdeye cloud sync                                     # pull new sessions now
 thirdeye cloud list --tree                              # cloud sessions in the local store
+thirdeye cloud watch --claude                           # pull on an interval in the foreground
+thirdeye cloud setup --copilot                          # print what installs thirdeye in the cloud VM
 thirdeye cloud remove --cursor                          # take a platform's hooks out again
 ```
 
@@ -146,7 +148,7 @@ Shortly after each turn ends, the session's events and token usage are in your l
 To set up a whole cloud environment instead of one repository at a time, paste a setup script into the environment's settings:
 
 ```bash
-thirdeye claude cloud setup-script   # prints the script; notes go to stderr
+thirdeye cloud setup --claude   # prints the script; notes go to stderr
 ```
 
 It installs thirdeye in the VM and adds the hooks there, so nothing is committed to the repositories. A repository that also has the hooks is still recorded once. Start the watcher with `thirdeye cloud add --claude --no-hooks`.

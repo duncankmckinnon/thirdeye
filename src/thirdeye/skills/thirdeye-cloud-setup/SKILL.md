@@ -57,7 +57,7 @@ plain OpenTelemetry endpoint receives traces but gives no local copy.
 | Route | Command | Covers |
 | :--- | :--- | :--- |
 | Repository hooks | `thirdeye cloud add --claude` (run at the repo root) | That repo's single-repo sessions. The documented route. |
-| Environment setup script | `thirdeye claude cloud setup-script` | Every repo using that cloud environment. Depends on Claude Code running hooks installed inside the VM, which is not documented. |
+| Environment setup script | `thirdeye cloud setup --claude` | Every repo using that cloud environment. Depends on Claude Code running hooks installed inside the VM, which is not documented. |
 
 Default to repository hooks. Offer the environment script when the user wants
 all repos covered, say plainly that it is the less certain route, and keep the
@@ -72,7 +72,7 @@ script alone. Using both is safe: an event is stored once.
   paste into the environment's **Setup script** at claude.ai/code. An
   environment rebuilds when its script changes.
 - If the installed thirdeye is newer than the published `thrdi` (a development
-  build), the VM needs the same build: `setup-script --package "<pip spec or URL>"`,
+  build), the VM needs the same build: `cloud setup --claude --package "<pip spec or URL>"`,
   and the host it downloads from must be allowed in network access.
 
 **2. Way out — user does this in the cloud environment's settings:**

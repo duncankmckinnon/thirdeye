@@ -24,6 +24,7 @@ from thirdeye.platforms.claude.cloud_sync import (
     sync_once,
     write_default_owner,
 )
+from thirdeye.platforms.cursor.cloud import cli_helpers as agents_cli
 
 CLAUDE_SETTINGS = Path(".claude") / "settings.json"
 CLAUDE_SHIM = Path(".claude") / "hooks" / "thirdeye_hook.sh"
@@ -802,3 +803,110 @@ def test_list_rejects_a_bad_time(stored: list[dict[str, object]]) -> None:
 
     assert result.exit_code == 1
     assert "could not parse --since" in result.output
+
+
+# -- watch --------------------------------------------------------------------
+
+
+@pytest.fixture
+def watches(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, object]]]:
+    calls: dict[str, list[dict[str, object]]] = {"claude": [], "agents": []}
+
+    def claude_watch(config: Config, transport: object, **kwargs: object) -> None:
+        calls["claude"].append(kwargs)
+
+    def agents_watch(config: Config, **kwargs: object) -> None:
+        calls["agents"].append(kwargs)
+
+    monkeypatch.setattr(claude_cmd, "watch", claude_watch)
+    monkeypatch.setattr(agents_cli, "watch_cloud_agents", agents_watch)
+    return calls
+
+
+def test_watch_claude(watches: dict[str, list[dict[str, object]]]) -> None:
+    write_default_owner(Config.load(), "saved")
+
+    result = run("watch", "--claude")
+
+    assert result.exit_code == 0, result.output
+    [call] = watches["claude"]
+    assert (call["interval"], call["owner"]) == (30.0, "saved")
+    assert watches["agents"] == []
+
+
+@pytest.mark.parametrize("flags", [("--cursor",), ("--grok",), ("--cursor", "--grok")])
+def test_watch_agents(watches: dict[str, list[dict[str, object]]], flags: tuple[str, ...]) -> None:
+    result = run("watch", *flags, "--interval", "2")
+
+    assert result.exit_code == 0, result.output
+    [call] = watches["agents"]
+    assert (call["interval"], call["agent_id"], call["export"]) == (2.0, None, True)
+    assert watches["claude"] == []
+
+
+@pytest.mark.parametrize(
+    ("args", "code", "message"),
+    [
+        ((), 2, "Pick a platform"),
+        (("--claude", "--grok"), 2, "one watcher at a time"),
+        (("--copilot",), 1, "nothing to watch"),
+        (("--grok", "--owner", "dm"), 2, "apply to Claude Code"),
+        (("--claude", "--owner", "dm", "--all-owners"), 2, "cannot be used together"),
+        (("--claude", "--interval", "4.9"), 2, "at least 5 seconds"),
+        (("--grok", "--interval", "0"), 2, "at least 0.1 seconds"),
+        (("--grok", "--interval", "nan"), 2, "--interval"),
+    ],
+)
+def test_watch_errors(
+    watches: dict[str, list[dict[str, object]]], args: tuple[str, ...], code: int, message: str
+) -> None:
+    result = run("watch", *args)
+
+    assert result.exit_code == code
+    assert message in result.output
+    assert watches == {"claude": [], "agents": []}
+
+
+# -- setup --------------------------------------------------------------------
+
+
+def test_setup_claude_prints_the_script_on_stdout() -> None:
+    result = run("setup", "--claude")
+
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.startswith("#!/bin/sh\n")
+    assert "Setup script" in result.stderr
+
+
+@pytest.mark.parametrize("flags", [("--cursor",), ("--grok",), ("--cursor", "--grok")])
+def test_setup_agents_prints_the_environment_file(flags: tuple[str, ...]) -> None:
+    result = run("setup", *flags)
+
+    assert result.exit_code == 0, result.stderr
+    assert "uv tool install --quiet thrdi" in json.loads(result.stdout)["install"]
+    assert ".cursor/environment.json" in result.stderr
+
+
+def test_setup_copilot_prints_the_workflow() -> None:
+    result = run("setup", "--copilot")
+
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.startswith("# managed-by: thirdeye\n")
+    assert "uv tool install thrdi" in result.stdout
+    assert "copilot-setup-steps.yml" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        ((), "Pick a platform"),
+        (("--claude", "--copilot"), "one platform's file at a time"),
+        (("--cursor", "--package", "x"), "--package applies to Claude Code"),
+    ],
+)
+def test_setup_errors(args: tuple[str, ...], message: str) -> None:
+    result = run("setup", *args)
+
+    assert result.exit_code == 2
+    assert message in result.output
+    assert result.stdout == ""

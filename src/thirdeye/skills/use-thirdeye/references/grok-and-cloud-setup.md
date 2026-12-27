@@ -281,8 +281,8 @@ To cover every repository that uses a cloud environment, use the environment's
 setup script in place of this step:
 
 ```bash
-thirdeye claude cloud setup-script                    # prints the script to paste
-thirdeye claude cloud setup-script --package SPEC     # install a pip requirement or URL instead of thrdi
+thirdeye cloud setup --claude                    # prints the script to paste
+thirdeye cloud setup --claude --package SPEC     # install a pip requirement or URL instead of thrdi
 ```
 
 Paste the output into the environment's "Setup script". It runs once before
@@ -309,7 +309,7 @@ token. Self-hosted Logfire is not supported for cloud capture.
 read token for the same Logfire project when none is saved:
 
 ```bash
-thirdeye cloud add --claude --no-hooks           # watcher only, for the setup-script route
+thirdeye cloud add --claude --no-hooks           # watcher only, for the environment setup script route
 thirdeye cloud add --claude --owner NAME         # only sessions from this THIRDEYE_CLOUD_OWNER
 ```
 
@@ -341,7 +341,7 @@ thirdeye cloud status --claude          # hooks, read token, watcher, sync state
 thirdeye cloud sync --claude              # pull once
 thirdeye cloud sync --claude --since 7d   # re-read from 7 days ago (also 12h, 30m)
 thirdeye cloud sync --claude --all-owners # pull every session, ignoring the saved owner
-thirdeye claude cloud watch             # pull on an interval in the foreground
+thirdeye cloud watch --claude             # pull on an interval in the foreground
 thirdeye cloud remove --claude          # remove the hooks from the repository
 thirdeye cloud remove --claude --watcher --no-hooks   # stop the watcher (--clear-credentials removes the token)
 ```

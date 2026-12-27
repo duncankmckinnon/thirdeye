@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -26,6 +27,7 @@ from thirdeye.platforms.claude.cloud_sync import read_sync_state as read_claude_
 from thirdeye.platforms.copilot import project_install as copilot_project
 from thirdeye.platforms.cursor import install as cursor_install
 from thirdeye.platforms.cursor.cloud.cli_helpers import enable_cloud_watch
+from thirdeye.platforms.cursor.cloud.cli_helpers import watch_cmd as agents_watch_command
 from thirdeye.platforms.cursor.cloud.client import CursorCloudApiError
 from thirdeye.platforms.cursor.cloud.config import load_cursor_cloud_config, redact_secret_status
 from thirdeye.platforms.cursor.cloud.service import (
@@ -174,6 +176,37 @@ def _copilot_hooks(repo: Path) -> dict[str, Any]:
     return {"installed": status["installed"], "workflow": status["workflow_managed"]}
 
 
+# -- what installs thirdeye in the cloud environment --------------------------
+
+
+def _claude_setup(package: str | None) -> tuple[str, str]:
+    return claude_commands.setup_script(package)
+
+
+def _no_package(package: str | None) -> None:
+    if package is not None:
+        raise click.UsageError("--package applies to Claude Code")
+
+
+def _agents_setup(package: str | None) -> tuple[str, str]:
+    _no_package(package)
+    document = {"install": cursor_install._ENVIRONMENT_INSTALL_CMD}
+    return json.dumps(document, indent=2) + "\n", (
+        "Save this as .cursor/environment.json in the repository; Cursor and Grok Build cloud\n"
+        "agents run its install command when they build the environment.\n"
+        "`thirdeye cloud add --cursor` writes it for you and keeps an install command you have."
+    )
+
+
+def _copilot_setup(package: str | None) -> tuple[str, str]:
+    _no_package(package)
+    return copilot_project._WORKFLOW_YAML, (
+        "Save this as .github/workflows/copilot-setup-steps.yml in the repository; the Copilot\n"
+        "coding agent runs it before it starts.\n"
+        "`thirdeye cloud add --copilot` writes it for you."
+    )
+
+
 # -- watchers -----------------------------------------------------------------
 
 
@@ -270,6 +303,36 @@ def _agents_sync(
     )
 
 
+def _claude_watch(
+    ctx: click.Context, interval: float | None, owner: str | None, all_owners: bool, service: bool
+) -> None:
+    claude_commands.run_watch(interval, owner, all_owners, service)
+
+
+_AGENTS_INTERVAL_S = 5.0
+_AGENTS_MIN_INTERVAL_S = 0.1
+
+
+def _agents_watch(
+    ctx: click.Context, interval: float | None, owner: str | None, all_owners: bool, service: bool
+) -> None:
+    if interval is None:
+        interval = _AGENTS_INTERVAL_S
+    if not math.isfinite(interval) or interval < _AGENTS_MIN_INTERVAL_S:
+        raise click.BadParameter(
+            f"must be a finite number of at least {_AGENTS_MIN_INTERVAL_S:g} seconds",
+            param_hint="--interval",
+        )
+    ctx.invoke(
+        agents_watch_command,
+        interval=interval,
+        agent_id=None,
+        no_export=False,
+        no_usage=False,
+        service=service,
+    )
+
+
 def _agents_start(config: Config, owner: str | None, all_owners: bool) -> None:
     try:
         current = cloud_watch_service_status(config)
@@ -315,6 +378,7 @@ class _Watcher:
     status: Callable[[Config], dict[str, Any]]
     has_credential: Callable[[Config], bool]
     sync: Callable[[Config, str | None, bool, timedelta | None], None]
+    watch: Callable[[click.Context, float | None, str | None, bool, bool], None]
 
 
 # Cursor and Grok Build cloud agents are read through one API, by one watcher.
@@ -326,6 +390,7 @@ _WATCHERS = {
         _claude_watcher,
         lambda config: bool(config.logfire.read_token),
         _claude_sync,
+        _claude_watch,
     ),
     "agents": _Watcher(
         "Cloud API key",
@@ -334,6 +399,7 @@ _WATCHERS = {
         _agents_watcher,
         _agents_credential,
         _agents_sync,
+        _agents_watch,
     ),
 }
 
@@ -345,6 +411,7 @@ class _Platform:
     add: Callable[[Path, bool], None]
     remove: Callable[[Path], None]
     hooks: Callable[[Path], dict[str, Any]]
+    setup: Callable[[str | None], tuple[str, str]]
     environment: str
 
 
@@ -355,6 +422,7 @@ _PLATFORMS = {
         _claude_add,
         _claude_remove,
         _claude_hooks,
+        _claude_setup,
         """\
 Claude Code (claude.ai/code, environment settings)
   Network access: allow the Logfire host for your region (for example logfire-us.pydantic.dev)
@@ -369,6 +437,7 @@ Claude Code (claude.ai/code, environment settings)
         _cursor_add,
         _cursor_remove,
         _cursor_hooks,
+        _agents_setup,
         """\
 Cursor (Cloud Agent settings, Runtime Secrets)
   THIRDEYE_LOGFIRE_TOKEN=<Logfire write token>
@@ -382,6 +451,7 @@ Cursor (Cloud Agent settings, Runtime Secrets)
         _grok_add,
         _grok_remove,
         _grok_hooks,
+        _agents_setup,
         """\
 Grok Build (Cloud Agent settings, Runtime Secrets)
   THIRDEYE_LOGFIRE_TOKEN=<Logfire write token>
@@ -394,6 +464,7 @@ Grok Build (Cloud Agent settings, Runtime Secrets)
         _copilot_add,
         _copilot_remove,
         _copilot_hooks,
+        _copilot_setup,
         """\
 Copilot (repository settings, Environments, copilot)
   Secret THIRDEYE_LOGFIRE_TOKEN=<Logfire write token>""",
@@ -659,3 +730,50 @@ def list_cloud(
     for meta in sessions:
         if meta.platform in names:
             echo_session(meta, tree=tree)
+
+
+@cloud_group.command("watch", help="Pull a platform's cloud sessions on an interval until stopped.")
+@_platform_flags
+@click.option("--interval", type=float, help="Seconds between passes.")
+@click.option("--owner", help="Claude Code: only pull sessions sent with this owner.")
+@click.option("--all-owners", is_flag=True, help="Claude Code: ignore the saved owner filter.")
+@click.option("--service", is_flag=True, help="Run quietly, as the background service does.")
+@click.pass_context
+def watch(
+    ctx: click.Context,
+    interval: float | None,
+    owner: str | None,
+    all_owners: bool,
+    service: bool,
+    **flags: bool,
+) -> None:
+    targets = _watchers(_chosen(flags))
+    if not targets:
+        raise click.ClickException(
+            "Copilot cloud runs are not copied to this machine, so there is nothing to watch"
+        )
+    if len(targets) > 1:
+        raise click.UsageError(
+            "watch runs one watcher at a time: --claude, or --cursor and --grok (which share one)"
+        )
+    [(key, _)] = targets
+    if owner is not None and all_owners:
+        raise click.UsageError("--owner and --all-owners cannot be used together")
+    if (owner is not None or all_owners) and key != "claude":
+        raise click.UsageError("--owner and --all-owners apply to Claude Code")
+    _WATCHERS[key].watch(ctx, interval, owner, all_owners, service)
+
+
+@cloud_group.command(
+    "setup", help="Print what installs thirdeye in a platform's cloud environment."
+)
+@_platform_flags
+@click.option("--package", help="Claude Code: what to install in the VM, a pip requirement or URL.")
+def setup(package: str | None, **flags: bool) -> None:
+    renderers = list(dict.fromkeys(_PLATFORMS[name].setup for name in _chosen(flags)))
+    if len(renderers) > 1:
+        raise click.UsageError("setup prints one platform's file at a time")
+    text, notes = renderers[0](package)
+    # Only the file goes to stdout, so it can be piped to a file or the clipboard.
+    click.echo(text, nl=False)
+    click.echo(notes, err=True)
