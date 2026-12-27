@@ -8,6 +8,7 @@ import click
 from thirdeye._compat.service import ServiceError
 from thirdeye.commands import add as add_commands
 from thirdeye.commands import claude as claude_commands
+from thirdeye.commands import cloud as cloud_commands
 from thirdeye.commands import logfire_cmd, prompts, skill
 from thirdeye.commands.export_setup import configure_exports
 from thirdeye.commands.prompts import Option
@@ -210,7 +211,7 @@ def _offer_claude_cloud_hooks() -> None:
     """Offer the repository hooks when setup runs at the top of a git repository."""
     repo = Path.cwd()
     init_hint = (
-        "  Run `thirdeye claude cloud init` in each repository whose cloud sessions "
+        "  Run `thirdeye cloud add --claude` in each repository whose cloud sessions "
         "you want captured."
     )
     try:
@@ -234,7 +235,7 @@ def _offer_claude_cloud_hooks() -> None:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"  Wrote {written['settings']} and {written['shim']}")
     click.echo()
-    click.echo(claude_commands.CHECKLIST)
+    click.echo(cloud_commands.environment_notes(["claude"]))
 
 
 def _configure_claude_cloud(configured: list[str]) -> str:

@@ -111,43 +111,33 @@ You can add or remove individual tools anytime with `thirdeye add --<platform>` 
 
 ## Always-On Cloud Agents
 
-Monitor autonomous Cloud Agent VMs continuously without keeping a terminal tab open, or embed zero-dependency in-VM hooks straight into your repo:
-
-- **Automatic background watcher (host-side)** — Enable once via `thirdeye setup` or `thirdeye grok cloud enable`:
-  - **macOS:** Installs a `launchd` LaunchAgent (`KeepAlive` + `RunAtLoad`).
-  - **Linux:** Installs a `systemd --user` unit.
-  - **Windows:** Registers an `ONLOGON` Task Scheduler entry.
-  - Polls and streams active Cloud runs over REST/SSE, reconciles Team/Enterprise Admin billing usage, and reloads credentials from `~/.thirdeye/config.yaml` (`0600`).
-- **In-VM project hooks (repo-level)** — Scaffold `.grok/hooks/` and `.cursor/` shims plus automatic `uv` + `thrdi` container installation:
+One command sets up cloud capture for a repository, the same way for every platform:
 
 ```bash
-thirdeye grok cloud enable                  # save Cloud API keys and start OS background watcher
-thirdeye grok cloud status                  # check background service state, PID, and sync watermark
-thirdeye grok cloud disable                 # stop & remove watcher (--clear-keys removes saved keys)
-thirdeye grok cloud init --with-environment # scaffold .grok/hooks/ + .cursor/ hooks & uv env in a repo
+thirdeye cloud add --claude --cursor --grok --copilot   # any of the four
+thirdeye cloud status                                   # hooks, watchers, and sync state
+thirdeye cloud remove --cursor                          # take a platform's hooks out again
 ```
 
-*(Compatible `thirdeye cursor ...` aliases remain supported across all Cloud subcommands.)*
+`thirdeye cloud add` does two things for each platform you name:
 
-**Copilot** has its own commands for VS Code, the Copilot Coding Agent, and a background watcher:
+- **Repository hooks** — writes hooks into the repository, plus the file that installs `thrdi` in the cloud VM (`.cursor/environment.json`, `.github/workflows/copilot-setup-steps.yml`). Commit them.
+- **Watcher** — starts the background watcher that copies cloud sessions to this machine, asking for a credential only if none is saved. Cursor and Grok Build share one watcher; Copilot needs none. It runs as a `launchd` agent on macOS, a `systemd --user` unit on Linux, and a Task Scheduler entry on Windows.
+
+It ends with the list of secrets to set in each platform's cloud environment, which is the one step thirdeye cannot do for you. `--no-hooks` and `--no-watcher` do one half only, and `--dir` points at another repository.
+
+Cursor and Grok Build also keep their own commands, such as `thirdeye grok cloud enable --admin-api-key KEY` for billing reconciliation and `thirdeye grok sync` to pull once. *(`thirdeye cursor ...` aliases remain supported.)*
+
+**Copilot** has its own commands for VS Code and a background watcher for local sessions:
 
 ```bash
 thirdeye copilot vscode install             # capture Copilot Chat in VS Code
-thirdeye copilot cloud init --with-workflow # add Coding Agent hooks & setup workflow to a repo
 thirdeye copilot enable                     # keep CLI and VS Code capture running in the background
 ```
 
 See the [Copilot guide](docs/copilot-capture.md).
 
-**Claude Code** cloud sessions are captured by hooks committed to your repository, which send each turn through Logfire to a background watcher on your machine:
-
-```bash
-thirdeye claude cloud init    # add the hooks to this repo, then commit them
-thirdeye claude cloud enable  # save a Logfire read token and start the watcher
-thirdeye claude cloud status  # check hooks, watcher, and sync state
-```
-
-Commit `.claude/settings.json`, `.claude/hooks/thirdeye_hook.sh`, and `.claude/hooks/.gitattributes`. In the Claude Code cloud environment settings, allow your region's Logfire host (for example `logfire-us.pydantic.dev`) and set `THIRDEYE_LOGFIRE_TOKEN` to a Logfire write token.
+**Claude Code** cloud sessions are captured by hooks committed to your repository, which send each turn through Logfire to the watcher on your machine. In the Claude Code cloud environment settings, allow your region's Logfire host (for example `logfire-us.pydantic.dev`) and set `THIRDEYE_LOGFIRE_TOKEN` to a Logfire write token.
 
 Shortly after each turn ends, the session's events and token usage are in your local store, tagged `cloud` and linked back to the session on claude.ai. Turn traces go to Logfire from the VM, as they do for local sessions. This works for single-repo cloud sessions, which are the ones that read a repository's hooks.
 
@@ -157,7 +147,7 @@ To set up a whole cloud environment instead of one repository at a time, paste a
 thirdeye claude cloud setup-script   # prints the script; notes go to stderr
 ```
 
-It installs thirdeye in the VM and adds the hooks there, so nothing is committed to the repositories. A repository that also has the hooks is still recorded once.
+It installs thirdeye in the VM and adds the hooks there, so nothing is committed to the repositories. A repository that also has the hooks is still recorded once. Start the watcher with `thirdeye cloud add --claude --no-hooks`.
 
 See the [Claude Code cloud guide](docs/claude-cloud.md), or let an agent walk you through it with the `thirdeye-cloud-setup` skill.
 

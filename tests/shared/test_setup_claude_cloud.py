@@ -108,7 +108,7 @@ def test_setup_saves_the_read_token_checks_it_and_starts_the_watcher(
     assert "claude" in installed[0].argv and "watch" in installed[0].argv  # type: ignore[attr-defined]
     assert Config.load().persisted_logfire_settings().read_token == _TOKEN
     # Not a git repository, so the hooks are pointed to rather than offered.
-    assert "thirdeye claude cloud init" in result.output
+    assert "thirdeye cloud add --claude" in result.output
     assert not Path(PROJECT_SHIM_REL).exists()
 
 

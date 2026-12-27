@@ -33,21 +33,20 @@ thirdeye add --pi
 # Install bundled thirdeye skills for an agent harness
 thirdeye skills add --grok    # .grok/skills (also supports --claude, --codex, or default .agents/skills)
 
-# Claude Code cloud sessions (repo hooks + local watcher, through Logfire)
-thirdeye claude cloud init            # add hooks to this repo (commit them)
-thirdeye claude cloud setup-script    # or print a setup script for a whole cloud environment
-thirdeye claude cloud enable          # save a Logfire read token and start the watcher
-thirdeye claude cloud status          # hooks, read token, watcher, and sync state
-thirdeye claude cloud sync --since 7d # pull once, re-reading the last 7 days
-thirdeye claude cloud disable         # stop the watcher (--clear-token removes the token)
-thirdeye claude cloud remove          # remove the hooks from this repo
+# Cloud agents, any platform: repo hooks (commit them) + the local watcher
+thirdeye cloud add --claude --cursor --grok --copilot   # name one or more platforms
+thirdeye cloud add --claude --no-watcher   # hooks only (--no-hooks: watcher only)
+thirdeye cloud status                      # hooks, credentials, watchers, and sync state
+thirdeye cloud remove --claude             # remove hooks (--watcher also stops the watcher)
 
-# Grok Build / Cursor Cloud Agents (automatic background watcher, in-VM hooks & REST/SSE sync)
+# Claude Code cloud sessions (through Logfire)
+thirdeye claude cloud setup-script    # print a setup script for a whole cloud environment
+thirdeye claude cloud sync --since 7d # pull once, re-reading the last 7 days
+
+# Grok Build / Cursor Cloud Agents: platform-specific options (REST/SSE sync, Admin usage)
 thirdeye grok cloud enable            # persist Cloud API keys and start OS background watcher
 thirdeye grok cloud status            # inspect Cloud API config & background watcher service
 thirdeye grok cloud disable           # stop and remove background watcher (--clear-keys removes saved keys)
-thirdeye grok cloud init --with-environment   # scaffold .grok/hooks/ + .cursor/ hooks & uv env
-thirdeye grok cloud remove
 thirdeye grok status                  # also aliased under `thirdeye cursor ...`
 thirdeye grok sync
 thirdeye grok watch
@@ -59,7 +58,6 @@ thirdeye copilot disable                        # stop and remove background wat
 thirdeye copilot vscode install                 # configure VS Code Copilot OTel file exporter
 thirdeye copilot vscode sync                    # ingest new VS Code OTel spans
 thirdeye copilot vscode status                  # check VS Code OTel settings & outfile
-thirdeye copilot cloud init --with-workflow     # scaffold .github/hooks/ & copilot-setup-steps.yml
 thirdeye copilot status --source-home "$COPILOT_HOME"
 thirdeye copilot sync --source-home "$COPILOT_HOME"
 thirdeye copilot reconcile

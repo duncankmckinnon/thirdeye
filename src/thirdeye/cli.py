@@ -8,6 +8,7 @@ from thirdeye.commands.add import add, remove
 from thirdeye.commands.agent import agent_cmd
 from thirdeye.commands.capture_env import capture_env_group
 from thirdeye.commands.claude import claude_group
+from thirdeye.commands.cloud import cloud_group
 from thirdeye.commands.copilot import copilot_group
 from thirdeye.commands.cursor import cursor_group
 from thirdeye.commands.eval import eval_group
@@ -36,6 +37,7 @@ main.add_command(add)
 main.add_command(remove)
 main.add_command(ingest)
 main.add_command(claude_group)
+main.add_command(cloud_group)
 main.add_command(copilot_group)
 main.add_command(cursor_group)
 main.add_command(grok_group)

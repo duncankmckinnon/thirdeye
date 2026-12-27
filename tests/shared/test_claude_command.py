@@ -1,9 +1,8 @@
-"""`thirdeye claude cloud` commands, with fake Logfire and service layers."""
+"""`thirdeye claude cloud` commands, with a fake Logfire layer."""
 
 from __future__ import annotations
 
 import json
-import subprocess
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,14 +11,12 @@ import pytest
 from click.testing import CliRunner
 
 from thirdeye._compat.locking import LockTimeout
-from thirdeye._compat.service import ServiceError, ServiceStatus
 from thirdeye.cli import main
 from thirdeye.commands import claude as claude_cmd
 from thirdeye.config import Config
 from thirdeye.platforms.claude.cloud_sync import (
     SyncResult,
     read_default_owner,
-    sync_once,
     write_default_owner,
 )
 
@@ -49,38 +46,12 @@ class FakeTransport:
         return []
 
 
-class Services:
-    def __init__(self) -> None:
-        self.installs: list[dict[str, object]] = []
-        self.uninstalls = 0
-        self.status = ServiceStatus(backend="launchd", installed=False, running=False)
-        self.install_error: Exception | None = None
-
-    def install(self, config: Config, *, interval: float, owner: str | None) -> ServiceStatus:
-        if self.install_error is not None:
-            raise self.install_error
-        self.installs.append({"interval": interval, "owner": owner})
-        return ServiceStatus(backend="launchd", installed=True, running=True, pid=42)
-
-    def uninstall(self, config: Config) -> None:
-        self.uninstalls += 1
-
-
 @pytest.fixture(autouse=True)
 def transport(monkeypatch: pytest.MonkeyPatch) -> type[FakeTransport]:
     FakeTransport.instances = []
     FakeTransport.error = None
     monkeypatch.setattr(claude_cmd, "LogfireTransport", FakeTransport)
     return FakeTransport
-
-
-@pytest.fixture(autouse=True)
-def services(monkeypatch: pytest.MonkeyPatch) -> Services:
-    fake = Services()
-    monkeypatch.setattr(claude_cmd, "install_watch_service", fake.install)
-    monkeypatch.setattr(claude_cmd, "uninstall_watch_service", fake.uninstall)
-    monkeypatch.setattr(claude_cmd, "watch_service_status", lambda config: fake.status)
-    return fake
 
 
 def run(*args: str, **kwargs: object):
@@ -98,333 +69,20 @@ def saved() -> object:
     return Config.load().persisted_logfire_settings()
 
 
-# -- init / remove ----------------------------------------------------------
+# -- sync -------------------------------------------------------------------
 
 
-def test_init_and_remove(tmp_path: Path) -> None:
-    repo = tmp_path / "repo"
-    repo.mkdir()
-
-    result = run("init", "--dir", str(repo))
-
-    assert result.exit_code == 0, result.output
-    assert (repo / SETTINGS).is_file()
-    assert (repo / SHIM).is_file()
-    assert str(repo / SETTINGS) in result.output
-    assert str(repo / SHIM) in result.output
-    assert str(repo / ATTRIBUTES) in result.output
-    for path in (SETTINGS, SHIM, ATTRIBUTES):
-        assert path.as_posix() in claude_cmd.CHECKLIST
-    assert claude_cmd.CHECKLIST in result.output
-    assert "THIRDEYE_LOGFIRE_TOKEN=<Logfire write token>" in result.output
-    assert IGNORE_WARNING not in result.output
-
-    result = run("remove", "--dir", str(repo))
-
-    assert result.exit_code == 0, result.output
-    assert not (repo / SHIM).exists()
-    assert "thirdeye" not in (repo / SETTINGS).read_text(encoding="utf-8")
-    assert "shim removed" in result.output
-
-
-def test_init_defaults_to_current_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    monkeypatch.chdir(repo)
-
-    result = run("init")
-
-    assert result.exit_code == 0, result.output
-    assert (repo / SHIM).is_file()
-
-
-@pytest.mark.parametrize("command", ["init", "remove", "status"])
-def test_bad_settings_exits_1(tmp_path: Path, command: str) -> None:
-    (tmp_path / ".claude").mkdir()
-    (tmp_path / SETTINGS).write_text("{not json", encoding="utf-8")
-
-    result = run(command, "--dir", str(tmp_path))
-
-    assert result.exit_code == 1
-    assert "is not valid JSON" in result.output
-    assert (tmp_path / SETTINGS).read_text(encoding="utf-8") == "{not json"
-
-
-@pytest.mark.parametrize("ignore", [".claude/\n", ".claude/hooks/\n", ".gitattributes\n"])
-def test_init_warns_when_files_are_git_ignored(tmp_path: Path, ignore: str) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
-    (tmp_path / ".gitignore").write_text(ignore, encoding="utf-8")
-
-    result = run("init", "--dir", str(tmp_path))
-
-    assert result.exit_code == 0, result.output
-    assert IGNORE_WARNING in result.output
-
-
-def test_init_does_not_warn_when_files_are_not_ignored(tmp_path: Path) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
-
-    result = run("init", "--dir", str(tmp_path))
-
-    assert result.exit_code == 0, result.output
-    assert IGNORE_WARNING not in result.output
-    assert SUBDIRECTORY_WARNING not in result.output
-
-
-def test_init_warns_below_the_top_of_a_repository(tmp_path: Path) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
-    nested = tmp_path / "packages" / "app"
-    nested.mkdir(parents=True)
-
-    result = run("init", "--dir", str(nested))
-
-    assert result.exit_code == 0, result.output
-    assert (nested / SHIM).is_file()
-    assert result.stderr == (
-        f"Warning: {nested} is not the top of its git repository; "
-        "Claude Code reads hooks from the repository root.\n"
-    )
-
-
-def test_init_does_not_warn_outside_a_repository(tmp_path: Path) -> None:
-    assert run("init", "--dir", str(tmp_path)).stderr == ""
-
-
-def test_init_tolerates_missing_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def no_git(*args: object, **kwargs: object) -> None:
-        raise FileNotFoundError("git")
-
-    monkeypatch.setattr(claude_cmd.subprocess, "run", no_git)
-
-    result = run("init", "--dir", str(tmp_path))
-
-    assert result.exit_code == 0, result.output
-    assert IGNORE_WARNING not in result.output
-
-
-# -- enable / disable -------------------------------------------------------
-
-
-def test_enable_saves_token_checks_and_installs(
-    services: Services, transport: type[FakeTransport]
-) -> None:
-    before = datetime.now(UTC)
-
-    result = run("enable", "--read-token", "rt-secret", "--owner", "dm")
-
-    assert result.exit_code == 0, result.output
-    assert saved().read_token == "rt-secret"
-    [fake] = transport.instances
-    [fetch] = fake.fetches
-    assert fake.config.logfire.read_token == "rt-secret"
-    assert list(fetch) == ["after"]
-    assert before <= fetch["after"] <= datetime.now(UTC)
-    assert services.installs == [{"interval": 30.0, "owner": "dm"}]
-    assert "rt-secret" not in result.output
-
-
-def test_enable_keeps_other_logfire_settings(services: Services) -> None:
-    save_read_token("old")
-
-    result = run("enable", "--read-token", "new-secret", "--interval", "12.5")
-
-    assert result.exit_code == 0, result.output
-    assert (saved().read_token, saved().token, saved().enabled) == ("new-secret", "wt", True)
-    assert services.installs == [{"interval": 12.5, "owner": None}]
-
-
-def test_enable_uses_saved_token_without_prompting(services: Services) -> None:
-    save_read_token("saved-secret")
-
-    result = run("enable", input="")
-
-    assert result.exit_code == 0, result.output
-    assert saved().read_token == "saved-secret"
-    assert len(services.installs) == 1
-    assert "saved-secret" not in result.output
-
-
-def test_enable_prompts_with_hidden_input(services: Services) -> None:
-    result = run("enable", input="typed-secret\n")
-
-    assert result.exit_code == 0, result.output
-    assert saved().read_token == "typed-secret"
-    assert "typed-secret" not in result.output
-
-
-def test_enable_checks_the_saved_token_not_the_environment(
-    transport: type[FakeTransport], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    save_read_token("saved-secret")
-    monkeypatch.setenv("THIRDEYE_LOGFIRE_READ_TOKEN", "env-secret")
-
-    result = run("enable")
-
-    assert result.exit_code == 0, result.output
-    assert transport.instances[0].config.logfire.read_token == "saved-secret"
-
-
-def test_enable_reports_failed_check_and_does_not_install(
-    services: Services, transport: type[FakeTransport]
-) -> None:
-    transport.error = RuntimeError("401 for token rt-secret")
-
-    result = run("enable", "--read-token", "rt-secret")
-
-    assert result.exit_code == 1
-    assert "401 for token" in result.output
-    assert "rt-secret" not in result.output
-    assert services.installs == []
-    assert saved().read_token == "rt-secret"
-
-
-@pytest.mark.parametrize("error", [ServiceError("launchctl said no"), ValueError("bad unit")])
-def test_enable_reports_service_failure(services: Services, error: Exception) -> None:
-    services.install_error = error
-
-    result = run("enable", "--read-token", "rt-secret")
-
-    assert result.exit_code == 1
-    assert str(error) in result.output
-
-
-def test_enable_saves_the_owner_and_a_later_enable_clears_it(services: Services) -> None:
-    assert run("enable", "--read-token", "rt", "--owner", "dm").exit_code == 0
-    assert read_default_owner(Config.load()) == "dm"
-
-    assert run("disable").exit_code == 0
-    assert read_default_owner(Config.load()) == "dm"
-
-    assert run("enable").exit_code == 0
-    assert read_default_owner(Config.load()) is None
-    assert [install["owner"] for install in services.installs] == ["dm", None]
-
-
-def test_enable_reports_a_running_sync(services: Services, monkeypatch: pytest.MonkeyPatch) -> None:
-    def busy(*args: object) -> None:
-        raise LockTimeout("held")
-
-    monkeypatch.setattr(claude_cmd, "write_default_owner", busy)
-
-    result = run("enable", "--read-token", "rt-secret", "--owner", "dm")
-
-    assert result.exit_code == 1
-    assert "another sync is running" in result.output
-    assert services.installs == []
-
-
-@pytest.mark.parametrize("command", ["enable", "watch"])
 @pytest.mark.parametrize("interval", ["inf", "-inf", "nan", "4.9", "0", "-30"])
-def test_unusable_interval_is_a_usage_error(
-    services: Services, monkeypatch: pytest.MonkeyPatch, command: str, interval: str
-) -> None:
+def test_unusable_interval_is_a_usage_error(monkeypatch: pytest.MonkeyPatch, interval: str) -> None:
     calls = fake_watch(monkeypatch)
     save_read_token("saved-secret")
 
-    result = run(command, "--interval", interval)
+    result = run("watch", "--interval", interval)
 
     assert result.exit_code == 2
     assert "--interval" in result.output
     assert "at least 5 seconds" in result.output
-    assert (calls, services.installs) == ([], [])
-
-
-def test_disable_keeps_token(services: Services) -> None:
-    save_read_token("saved-secret")
-
-    result = run("disable")
-
-    assert result.exit_code == 0, result.output
-    assert services.uninstalls == 1
-    assert saved().read_token == "saved-secret"
-
-
-def test_disable_clear_token(services: Services) -> None:
-    save_read_token("saved-secret")
-
-    result = run("disable", "--clear-token")
-
-    assert result.exit_code == 0, result.output
-    assert services.uninstalls == 1
-    assert (saved().read_token, saved().token, saved().enabled) == (None, "wt", True)
-    assert "saved-secret" not in result.output
-
-
-# -- status -----------------------------------------------------------------
-
-
-def test_status_json_never_contains_token(
-    tmp_path: Path, services: Services, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    save_read_token("saved-secret")
-    services.status = ServiceStatus(backend="launchd", installed=True, running=True, pid=7)
-    monkeypatch.setattr(
-        claude_cmd,
-        "read_sync_state",
-        lambda config, owner=None: {
-            "watermark": "2026-01-01T00:00:00+00:00",
-            "last_run": None,
-            "last_error": "denied for saved-secret",
-        },
-    )
-
-    result = run("status", "--dir", str(tmp_path), "--json")
-
-    assert result.exit_code == 0, result.output
-    assert "saved-secret" not in result.output
-    report = json.loads(result.output)
-    assert report["project"] == {
-        "dir": str(tmp_path),
-        "installed": False,
-        "events": 0,
-        "shim": False,
-    }
-    assert report["read_token"] is True
-    assert report["service"]["running"] is True
-    assert report["service"]["pid"] == 7
-    assert report["sync"]["watermark"] == "2026-01-01T00:00:00+00:00"
-
-
-def test_status_text(tmp_path: Path) -> None:
-    assert run("init", "--dir", str(tmp_path)).exit_code == 0
-
-    result = run("status", "--dir", str(tmp_path))
-
-    assert result.exit_code == 0, result.output
-    assert "project hooks : installed" in result.output
-    assert "read token    : missing" in result.output
-    assert "watcher       : not installed" in result.output
-    assert "last sync     : never" in result.output
-    assert "synced up to  : never (no owner filter)" in result.output
-
-
-def test_status_shows_the_saved_owner_and_its_watermark(tmp_path: Path) -> None:
-    config = Config.load()
-    unfiltered, filtered = (datetime(2026, 1, day, tzinfo=UTC) for day in (1, 2))
-    sync_once(config, FakeTransport(config), now=unfiltered)
-    sync_once(config, FakeTransport(config), owner="dm", now=filtered)
-
-    def status() -> tuple[str, dict]:
-        text = run("status", "--dir", str(tmp_path)).output
-        return text, json.loads(run("status", "--dir", str(tmp_path), "--json").output)
-
-    text, report = status()
-    assert "owner filter  : (none)" in text
-    assert "synced up to  : 2025-12-31T23:00:00+00:00 (no owner filter)" in text
-    assert report["owner"] is None
-    assert report["sync"]["watermark"] == "2025-12-31T23:00:00+00:00"
-
-    write_default_owner(config, "dm")
-    text, report = status()
-    assert "owner filter  : dm" in text
-    assert "synced up to  : 2026-01-01T23:00:00+00:00 (owner dm)" in text
-    assert report["owner"] == "dm"
-    assert report["sync"]["watermark"] == "2026-01-01T23:00:00+00:00"
-
-
-# -- sync -------------------------------------------------------------------
+    assert calls == []
 
 
 @pytest.fixture

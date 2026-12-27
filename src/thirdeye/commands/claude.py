@@ -1,9 +1,8 @@
-"""`thirdeye claude cloud`: capture Claude Code cloud sessions."""
+"""`thirdeye claude cloud`: pull Claude Code cloud sessions. `thirdeye cloud` sets them up."""
 
 from __future__ import annotations
 
 import contextlib
-import json
 import math
 import re
 import subprocess
@@ -23,15 +22,12 @@ from thirdeye.platforms.claude.cloud_service import (
     DEFAULT_INTERVAL_S,
     MIN_INTERVAL_S,
     install_watch_service,
-    uninstall_watch_service,
     watch,
-    watch_service_status,
 )
 from thirdeye.platforms.claude.cloud_setup_script import DEFAULT_PACKAGE, render_setup_script
 from thirdeye.platforms.claude.cloud_sync import (
     SyncResult,
     read_default_owner,
-    read_sync_state,
     sync_once,
     write_default_owner,
 )
@@ -39,24 +35,10 @@ from thirdeye.platforms.claude.project_install import (
     PROJECT_ATTRIBUTES_REL,
     PROJECT_SETTINGS_REL,
     PROJECT_SHIM_REL,
-    ProjectSettingsError,
-    install_project_hooks,
-    project_hooks_status,
-    uninstall_project_hooks,
 )
 from thirdeye.usage.errlog import log_capture_error
 
-CHECKLIST = """\
-Commit .claude/settings.json, .claude/hooks/thirdeye_hook.sh and .claude/hooks/.gitattributes.
-In your Claude Code cloud environment settings:
-  1. Network access: allow the Logfire host for your region (for example logfire-us.pydantic.dev).
-  2. Environment variables: THIRDEYE_LOGFIRE_TOKEN=<Logfire write token>
-     Anyone who can use this environment can read it; use a write-only token.
-  3. Optional, for shared Logfire projects: THIRDEYE_CLOUD_OWNER=<your name>
-Then on this machine:  thirdeye claude cloud enable
-Only single-repo cloud sessions read these hooks."""
-
-_IGNORED_WARNING = (
+IGNORED_WARNING = (
     "Warning: .claude/ is ignored by git in this repository; the hooks reach a cloud session "
     "only if .claude/settings.json and the files in .claude/hooks/ are committed."
 )
@@ -72,7 +54,7 @@ _dir_option = click.option(
 )
 
 
-def _scrub(text: str, *tokens: str | None) -> str:
+def scrub(text: str, *tokens: str | None) -> str:
     """Remove tokens from text that came from somewhere else, such as an error."""
     for token in tokens:
         if token:
@@ -80,7 +62,7 @@ def _scrub(text: str, *tokens: str | None) -> str:
     return text
 
 
-def _ignored_by_git(repo: Path) -> bool:
+def ignored_by_git(repo: Path) -> bool:
     """Whether git ignores a scaffolded file; false when that cannot be told."""
     for path in (PROJECT_SETTINGS_REL, PROJECT_SHIM_REL, PROJECT_ATTRIBUTES_REL):
         try:
@@ -99,7 +81,7 @@ def _ignored_by_git(repo: Path) -> bool:
     return False
 
 
-def _below_git_root(directory: Path) -> bool:
+def below_git_root(directory: Path) -> bool:
     """Whether this is a subdirectory of a git work tree; false when that cannot be told."""
     try:
         result = subprocess.run(
@@ -203,35 +185,12 @@ def cloud_group() -> None:
     pass
 
 
-@cloud_group.command("init", help="Add thirdeye's hooks to a repository.")
-@_dir_option
-def init(project_dir: Path | None) -> None:
-    repo = project_dir or Path.cwd()
-    try:
-        written = install_project_hooks(repo)
-    except ProjectSettingsError as exc:
-        raise click.ClickException(str(exc)) from exc
-    click.echo(f"Wrote {written['settings']} ({written['added']} hook events added)")
-    click.echo(f"Wrote {written['shim']}")
-    click.echo(f"Wrote {repo / PROJECT_ATTRIBUTES_REL}")
-    if _below_git_root(repo):
-        click.echo(
-            f"Warning: {repo.absolute()} is not the top of its git repository; "
-            "Claude Code reads hooks from the repository root.",
-            err=True,
-        )
-    if _ignored_by_git(repo):
-        click.echo(_IGNORED_WARNING, err=True)
-    click.echo()
-    click.echo(CHECKLIST)
-
-
 _SETUP_SCRIPT_NOTES = """\
 Paste the script into your Claude Code cloud environment's "Setup script" (claude.ai/code,
 environment settings). In the same settings:
   1. Network access: allow the Logfire host for your region (for example logfire-us.pydantic.dev).
   2. Environment variables: THIRDEYE_LOGFIRE_TOKEN=<Logfire write token>
-Then on this machine:  thirdeye claude cloud enable"""
+Then on this machine:  thirdeye cloud add --claude --no-hooks"""
 
 
 @cloud_group.command(
@@ -254,17 +213,6 @@ def setup_script(package: str) -> None:
     click.echo(_SETUP_SCRIPT_NOTES, err=True)
 
 
-@cloud_group.command("remove", help="Remove thirdeye's hooks from a repository.")
-@_dir_option
-def remove(project_dir: Path | None) -> None:
-    try:
-        result = uninstall_project_hooks(project_dir or Path.cwd())
-    except ProjectSettingsError as exc:
-        raise click.ClickException(str(exc)) from exc
-    shim = "shim removed" if result["shim_removed"] else "no shim to remove"
-    click.echo(f"Removed {result['removed']} hook entries; {shim}")
-
-
 def enable_cloud_capture(
     config: Config,
     token: str,
@@ -283,7 +231,7 @@ def enable_cloud_capture(
         LogfireTransport(config).fetch(after=datetime.now(UTC))
     except Exception as exc:
         raise click.ClickException(
-            f"could not query Logfire: {_scrub(str(exc), token)}. The watcher was not installed."
+            f"could not query Logfire: {scrub(str(exc), token)}. The watcher was not installed."
         ) from None
     try:
         write_default_owner(config, owner)
@@ -296,87 +244,7 @@ def enable_cloud_capture(
     try:
         return install_watch_service(config, interval=interval, owner=owner)
     except (ServiceError, ValueError, OSError, subprocess.SubprocessError) as exc:
-        raise click.ClickException(_scrub(str(exc), token)) from exc
-
-
-@cloud_group.command("enable", help="Save a read token and start the background watcher.")
-@click.option("--read-token", help="Logfire read token. Prompted for if none is saved.")
-@click.option("--owner", help="Only pull sessions sent with this THIRDEYE_CLOUD_OWNER.")
-@_interval_option
-def enable(read_token: str | None, owner: str | None, interval: float) -> None:
-    config = Config.load()
-    token = (read_token or "").strip() or config.persisted_logfire_settings().read_token
-    if not token:
-        token = click.prompt("Logfire read token", hide_input=True).strip()
-    if not token:
-        raise click.ClickException("a Logfire read token is required")
-    status = enable_cloud_capture(config, token, owner=owner, interval=interval)
-    click.echo(f"Cloud watcher enabled ({status.backend})")
-    if status.log_path:
-        click.echo(f"Watcher log: {status.log_path}")
-    if status.detail:
-        click.echo(status.detail)
-
-
-@cloud_group.command("disable", help="Stop and remove the background watcher.")
-@click.option("--clear-token", is_flag=True, help="Also remove the saved read token.")
-def disable(clear_token: bool) -> None:
-    config = Config.load()
-    try:
-        uninstall_watch_service(config)
-    except (ServiceError, ValueError, OSError, subprocess.SubprocessError) as exc:
-        raise click.ClickException(str(exc)) from exc
-    click.echo("Cloud watcher disabled")
-    if clear_token:
-        persisted = config.persisted_logfire_settings()
-        config.write_logfire_settings(replace(persisted, read_token=None))
-        click.echo("Removed the saved read token")
-
-
-@cloud_group.command("status", help="Show hooks, watcher and sync state.")
-@_dir_option
-@click.option("--json", "as_json", is_flag=True, help="Print JSON.")
-def status_command(project_dir: Path | None, as_json: bool) -> None:
-    repo = project_dir or Path.cwd()
-    config = Config.load()
-    try:
-        project = project_hooks_status(repo)
-        service = watch_service_status(config)
-    except (ProjectSettingsError, ServiceError, OSError, subprocess.SubprocessError) as exc:
-        raise click.ClickException(str(exc)) from exc
-    owner = read_default_owner(config)
-    sync_state: dict[str, Any] = read_sync_state(config, owner)
-    tokens = (config.logfire.read_token, config.persisted_logfire_settings().read_token)
-    if sync_state["last_error"] is not None:
-        sync_state["last_error"] = _scrub(str(sync_state["last_error"]), *tokens)
-    report = {
-        "project": {"dir": str(repo), **project},
-        "read_token": bool(config.logfire.read_token),
-        "service": {
-            "backend": service.backend,
-            "installed": service.installed,
-            "running": service.running,
-            "pid": service.pid,
-            "log_path": str(service.log_path) if service.log_path else None,
-            "detail": service.detail,
-        },
-        "owner": owner,
-        "sync": sync_state,
-    }
-    if as_json:
-        click.echo(json.dumps(report, indent=2))
-        return
-    hooks = "installed" if project["installed"] else "not installed"
-    state = "running" if service.running else "stopped"
-    watcher = f"{state} ({service.backend})" if service.installed else "not installed"
-    scope = f"owner {owner}" if owner else "no owner filter"
-    click.echo(f"project hooks : {hooks} ({project['events']} events) in {repo}")
-    click.echo(f"read token    : {'present' if report['read_token'] else 'missing'}")
-    click.echo(f"watcher       : {watcher}")
-    click.echo(f"owner filter  : {owner or '(none)'}")
-    click.echo(f"last sync     : {sync_state['last_run'] or 'never'}")
-    click.echo(f"synced up to  : {sync_state['watermark'] or 'never'} ({scope})")
-    click.echo(f"last error    : {sync_state['last_error'] or '(none)'}")
+        raise click.ClickException(scrub(str(exc), token)) from exc
 
 
 @cloud_group.command("sync", help="Pull cloud sessions into the local store once.")
@@ -396,7 +264,7 @@ def sync(owner: str | None, all_owners: bool, since: timedelta | None) -> None:
     except LockTimeout:
         raise click.ClickException("another sync is running") from None
     except Exception as exc:
-        raise click.ClickException(_scrub(str(exc), config.logfire.read_token)) from None
+        raise click.ClickException(scrub(str(exc), config.logfire.read_token)) from None
     click.echo(_summary(result))
 
 
@@ -417,7 +285,7 @@ def watch_command(interval: float, owner: str | None, all_owners: bool, service:
             if service:
                 return
             if isinstance(outcome, Exception):
-                message = _scrub(str(outcome), config.logfire.read_token)
+                message = scrub(str(outcome), config.logfire.read_token)
                 click.echo(f"sync failed: {message}", err=True)
             else:
                 click.echo(_summary(outcome))
