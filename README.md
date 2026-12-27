@@ -130,7 +130,7 @@ thirdeye cloud remove --cursor                          # take a platform's hook
 
 It ends with the list of secrets to set in each platform's cloud environment, which is the one step thirdeye cannot do for you. `--no-hooks` and `--no-watcher` do one half only, and `--dir` points at another repository.
 
-Cursor and Grok Build also keep their own commands, such as `thirdeye grok cloud enable --admin-api-key KEY` for billing reconciliation and `thirdeye grok sync --agent-id ID` to pull one agent. *(`thirdeye cursor ...` aliases remain supported.)*
+Cursor and Grok Build keep a few commands of their own for what only they have, such as `thirdeye grok sync --agent-id ID` to pull one agent and `thirdeye grok sync-usage` for billing reconciliation. *(`thirdeye cursor ...` aliases remain supported.)*
 
 **Copilot** has its own commands for VS Code and a background watcher for local sessions:
 

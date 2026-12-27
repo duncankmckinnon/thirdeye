@@ -6,7 +6,7 @@ thirdeye captures Copilot in three places:
 | :--- | :--- |
 | Copilot CLI | `thirdeye add --copilot` |
 | VS Code Copilot Chat | `thirdeye copilot vscode install` |
-| Copilot Coding Agent (cloud) | `thirdeye copilot cloud init` |
+| Copilot Coding Agent (cloud) | `thirdeye cloud add --copilot` |
 
 Most of this page covers CLI capture, which archives Copilot's own recordings
 first and derives turns and usage from that archive. For the other two, see
@@ -187,7 +187,7 @@ under `thirdeye copilot`:
   `postToolUse`/`postToolUseFailure`, recording `preCompact` and `subagentStart`/`subagentStop`,
   and completing on `agentStop` or `sessionEnd`. Transcript records remain
   authoritative whenever present so tools are never double-counted.
-- **Copilot Coding Agent Cloud (`thirdeye copilot cloud init`)**:
+- **Copilot Coding Agent Cloud (`thirdeye cloud add --copilot`)**:
   Scaffolds `.github/hooks/thirdeye.json`, a fail-open pure `/bin/sh` wrapper
   (`.github/hooks/thirdeye_hook.sh`), and optionally
   `.github/workflows/copilot-setup-steps.yml`. Local interactive sessions that

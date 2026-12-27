@@ -16,7 +16,7 @@ so `thirdeye events abc123` works as long as `abc123` is unambiguous.
 Use this when you need to enable, verify, or disable thirdeye tracing for a platform or Cloud VM so sessions are captured automatically:
 
 - [setup-and-tracing.md](references/setup-and-tracing.md) — installing `thirdeye`, interactive `thirdeye setup`, per-platform local hook registration (`add`/`remove`), Copilot archive capture, verifying live traces, and the `<thirdeye_home>` storage layout.
-- [grok-and-cloud-setup.md](references/grok-and-cloud-setup.md) — dedicated setup and explanation for each Grok Build and Cloud mode: Local Grok Build CLI (`grok`), Headless / Persistent Linux VMs (Grok Bot), Grok Build / Cursor Cloud Agents in-VM project hooks (`.grok/hooks/` + `.cursor/hooks.json` + pure `/bin/sh` shims + `uv` environment), automatic background watcher service (`thirdeye grok cloud enable` / `thirdeye setup`), and Host-Side Cloud REST/SSE sync + Admin usage capture.
+- [grok-and-cloud-setup.md](references/grok-and-cloud-setup.md) — dedicated setup and explanation for each Grok Build and Cloud mode: Local Grok Build CLI (`grok`), Headless / Persistent Linux VMs (Grok Bot), Grok Build / Cursor Cloud Agents in-VM project hooks (`.grok/hooks/` + `.cursor/hooks.json` + pure `/bin/sh` shims + `uv` environment), automatic background watcher service (`thirdeye cloud add --grok` / `thirdeye setup`), and Host-Side Cloud REST/SSE sync + Admin usage capture.
 - [Claude Code cloud sessions](references/grok-and-cloud-setup.md#claude-code-cloud-sessions) — repository hooks, cloud environment settings, the local watcher that brings cloud sessions into the store, and troubleshooting.
 
 ```bash
@@ -44,9 +44,6 @@ thirdeye cloud setup --claude              # print what installs thirdeye in tha
 thirdeye cloud remove --claude             # remove hooks (--watcher also stops the watcher)
 
 # Grok Build / Cursor Cloud Agents: platform-specific options (REST/SSE sync, Admin usage)
-thirdeye grok cloud enable            # persist Cloud API keys and start OS background watcher
-thirdeye grok cloud status            # inspect Cloud API config & background watcher service
-thirdeye grok cloud disable           # stop and remove background watcher (--clear-keys removes saved keys)
 thirdeye grok status                  # also aliased under `thirdeye cursor ...`
 thirdeye grok sync
 thirdeye grok watch

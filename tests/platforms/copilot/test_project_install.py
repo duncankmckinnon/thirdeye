@@ -218,21 +218,17 @@ def test_cloud_hook_tags_cloud_and_flushes_sync(
 
 def test_cli_copilot_cloud_commands(tmp_path: Path) -> None:
     runner = CliRunner()
-    init_res = runner.invoke(
-        main,
-        ["copilot", "cloud", "init", "--project-dir", str(tmp_path), "--with-workflow", "--json"],
-    )
+    target = ["--copilot", "--dir", str(tmp_path)]
+
+    def hooks() -> dict:
+        status_res = runner.invoke(main, ["cloud", "status", *target, "--json"])
+        assert status_res.exit_code == 0, status_res.output
+        return json.loads(status_res.output)["platforms"]["copilot"]["hooks"]
+
+    init_res = runner.invoke(main, ["cloud", "add", *target])
     assert init_res.exit_code == 0, init_res.output
-    assert json.loads(init_res.output)["installed"] is True
+    assert hooks() == {"installed": True, "workflow": True}
 
-    status_res = runner.invoke(
-        main, ["copilot", "cloud", "status", "--project-dir", str(tmp_path), "--json"]
-    )
-    assert status_res.exit_code == 0, status_res.output
-    assert json.loads(status_res.output)["workflow_managed"] is True
-
-    rm_res = runner.invoke(
-        main, ["copilot", "cloud", "remove", "--project-dir", str(tmp_path), "--json"]
-    )
+    rm_res = runner.invoke(main, ["cloud", "remove", *target])
     assert rm_res.exit_code == 0, rm_res.output
-    assert json.loads(rm_res.output)["installed"] is False
+    assert hooks()["installed"] is False

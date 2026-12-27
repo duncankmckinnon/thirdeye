@@ -86,6 +86,11 @@ def _write_agent_environment(hooks: cursor_install.CursorProjectHooks) -> None:
     click.echo(f"  Wrote {hooks.environment_file}")
 
 
+def _echo_environment_kept(hooks: cursor_install.CursorProjectHooks) -> None:
+    if hooks.environment_file.is_file():
+        click.echo(f"  {hooks.environment_file} is left untouched")
+
+
 def _cursor_add(repo: Path, with_install: bool) -> None:
     hooks = cursor_install.CursorProjectHooks(repo)
     try:
@@ -108,6 +113,7 @@ def _cursor_remove(repo: Path) -> None:
     except (ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"  Removed the Cursor hooks from {repo}")
+    _echo_environment_kept(hooks)
 
 
 def _cursor_hooks(repo: Path) -> dict[str, Any]:
@@ -138,6 +144,7 @@ def _grok_remove(repo: Path) -> None:
     except (ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"  Removed the Grok Build hooks from {repo}")
+    _echo_environment_kept(cursor_install.CursorProjectHooks(repo))
 
 
 def _grok_hooks(repo: Path) -> dict[str, Any]:

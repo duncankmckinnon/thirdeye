@@ -775,24 +775,13 @@ class TestCliHelpers:
         monkeypatch.setattr(compat_service, "service_status", _fake_status)
 
         runner = CliRunner()
-        res_en = runner.invoke(
-            main,
-            [
-                "grok",
-                "cloud",
-                "enable",
-                "--api-key",
-                "crsr_flag_secret",
-                "--admin-api-key",
-                "adm_flag_secret",
-                "--interval",
-                "20",
-            ],
-        )
+        monkeypatch.setenv("THIRDEYE_CURSOR_API_KEY", "crsr_flag_secret")
+        monkeypatch.setenv("THIRDEYE_CURSOR_ADMIN_API_KEY", "adm_flag_secret")
+        res_en = runner.invoke(main, ["cloud", "add", "--grok", "--no-hooks"])
         assert res_en.exit_code == 0, res_en.output
         assert "crsr_flag_secret" not in res_en.output
         assert "adm_flag_secret" not in res_en.output
-        assert "running=True backend=launchd pid=5555" in res_en.output
+        assert "Watcher started (launchd)" in res_en.output
         assert len(installed_specs) == 1
         spec_env_str = str(installed_specs[0].env)
         assert "crsr_flag_secret" not in spec_env_str
@@ -804,14 +793,16 @@ class TestCliHelpers:
             admin_api_key="adm_flag_secret",
         )
 
-        res_st = runner.invoke(main, ["cursor", "cloud", "status"])
+        res_st = runner.invoke(main, ["cloud", "status", "--cursor"])
         assert res_st.exit_code == 0, res_st.output
-        assert "Cloud API key configured: True" in res_st.output
-        assert "running=True backend=launchd pid=5555" in res_st.output
+        assert "credential   : Cloud API key saved" in res_st.output
+        assert "watcher      : running (launchd)" in res_st.output
 
-        res_dis = runner.invoke(main, ["grok", "cloud", "disable", "--clear-keys"])
+        res_dis = runner.invoke(
+            main, ["cloud", "remove", "--grok", "--watcher", "--no-hooks", "--clear-credentials"]
+        )
         assert res_dis.exit_code == 0, res_dis.output
-        assert "disabled" in res_dis.output
+        assert "Watcher stopped and removed" in res_dis.output
         assert Config.load().persisted_cursor_settings() == CursorSettings()
 
         # Verify acquire_watch_instance_lock writes and cleans PID, and rejects concurrent lock.

@@ -25,11 +25,6 @@ from thirdeye.platforms.copilot.identity import (
     validate_stored_session_id,
 )
 from thirdeye.platforms.copilot.otel_ingest import ingest_vscode_otel_file
-from thirdeye.platforms.copilot.project_install import (
-    install_project_hooks,
-    project_hooks_status,
-    uninstall_project_hooks,
-)
 from thirdeye.platforms.copilot.runtime import (
     all_archived_session_ids,
     reconcile_archived_sessions,
@@ -699,73 +694,3 @@ def vscode_status_cmd(settings_path: Path | None, variant: str, as_json: bool) -
         click.echo(
             f"Outfile: {res['outfile']} (exists={res['outfile_exists']}, bytes={res['outfile_bytes']})"
         )
-
-
-@copilot_group.group("cloud", help="Scaffold repository hooks for Copilot Coding Agent Cloud.")
-def cloud_group() -> None:
-    pass
-
-
-@cloud_group.command(
-    "init", help="Install .github/hooks/thirdeye.json (and optional setup workflow)."
-)
-@click.option(
-    "--project-dir",
-    type=click.Path(path_type=Path),
-    default=Path("."),
-    show_default=True,
-)
-@click.option(
-    "--with-workflow", is_flag=True, help="Also create .github/workflows/copilot-setup-steps.yml."
-)
-@click.option(
-    "--force", is_flag=True, help="Overwrite an existing unmanaged copilot-setup-steps.yml."
-)
-@click.option("--json", "as_json", is_flag=True, help="Output structured JSON.")
-def cloud_init_cmd(project_dir: Path, with_workflow: bool, force: bool, as_json: bool) -> None:
-    config_res = install_project_hooks(project_dir, with_workflow=with_workflow, force=force)
-    if as_json:
-        click.echo(json.dumps(config_res, indent=2))
-    else:
-        click.echo(f"Installed Copilot Cloud project hooks in {config_res['project_dir']}")
-        click.echo(f"  hooks: {config_res['hooks_path']}")
-        click.echo(f"  shim:  {config_res['shim_path']}")
-        if config_res.get("workflow_written"):
-            click.echo(f"  workflow: {config_res['workflow_path']}")
-        elif config_res.get("workflow_skipped_reason"):
-            click.echo(f"  workflow skipped: {config_res['workflow_skipped_reason']}")
-
-
-@cloud_group.command(
-    "remove", help="Remove thirdeye-managed Copilot Cloud hooks from a repository."
-)
-@click.option(
-    "--project-dir",
-    type=click.Path(path_type=Path),
-    default=Path("."),
-    show_default=True,
-)
-@click.option("--json", "as_json", is_flag=True, help="Output structured JSON.")
-def cloud_remove_cmd(project_dir: Path, as_json: bool) -> None:
-    res = uninstall_project_hooks(project_dir)
-    if as_json:
-        click.echo(json.dumps(res, indent=2))
-    else:
-        click.echo(f"Removed thirdeye Copilot Cloud project hooks from {res['project_dir']}")
-
-
-@cloud_group.command("status", help="Inspect repository-local Copilot Cloud hook configuration.")
-@click.option(
-    "--project-dir",
-    type=click.Path(path_type=Path),
-    default=Path("."),
-    show_default=True,
-)
-@click.option("--json", "as_json", is_flag=True, help="Output structured JSON.")
-def cloud_status_cmd(project_dir: Path, as_json: bool) -> None:
-    res = project_hooks_status(project_dir)
-    if as_json:
-        click.echo(json.dumps(res, indent=2))
-    else:
-        state = "installed" if res["installed"] else "not installed"
-        click.echo(f"Copilot Cloud project hooks: {state} ({res['project_dir']})")
