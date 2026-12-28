@@ -1,7 +1,7 @@
 <div align="center">
 
 <a href="https://third3y3.com">
-  <img src="docs/img/logo_transparent.png" alt="thirdeye" width="160" />
+  <img src="https://raw.githubusercontent.com/duncankmckinnon/thirdeye/main/docs/img/logo_transparent.png" alt="thirdeye" width="160" />
 </a>
 
 **See everything your coding agents actually do.**
