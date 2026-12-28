@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
+import re
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -14,16 +16,8 @@ from typing import Any
 import click
 
 from thirdeye._compat.service import ServiceError, ServiceStatus
-from thirdeye.commands import claude as claude_commands
 from thirdeye.commands.reads import _parse_when_or_die, echo_session
 from thirdeye.config import Config, CursorSettings
-from thirdeye.platforms.claude import project_install as claude_project
-from thirdeye.platforms.claude.cloud_service import (
-    uninstall_watch_service,
-    watch_service_status,
-)
-from thirdeye.platforms.claude.cloud_sync import read_default_owner
-from thirdeye.platforms.claude.cloud_sync import read_sync_state as read_claude_sync_state
 from thirdeye.platforms.copilot import project_install as copilot_project
 from thirdeye.platforms.cursor import install as cursor_install
 from thirdeye.platforms.cursor.cloud.cli_helpers import enable_cloud_watch
@@ -42,42 +36,37 @@ from thirdeye.store import Store
 
 _SERVICE_ERRORS = (ServiceError, ValueError, OSError, subprocess.SubprocessError)
 
+# Where a cloud session's traces go.
+LOGFIRE = "logfire"
+OTLP = "otlp"
+DESTINATIONS = (LOGFIRE, OTLP)
+_SINCE_RE = re.compile(r"(\d+)([dhm])")
+_SINCE_UNITS = {"d": "days", "h": "hours", "m": "minutes"}
+
+
+def _saved_destination(config: Config) -> str | None:
+    """Where this machine's own traces go, when that is one kind of place."""
+    logfire = config.persisted_logfire_settings()
+    has_otlp = any(endpoint.endpoint for endpoint in config.persisted_otel_endpoints().values())
+    if bool(logfire.token) == has_otlp:
+        return None
+    return LOGFIRE if logfire.token else OTLP
+
+
+def _parse_since(ctx: click.Context, param: click.Parameter, value: str | None) -> timedelta | None:
+    if value is None:
+        return None
+    match = _SINCE_RE.fullmatch(value)
+    if match:
+        with contextlib.suppress(OverflowError):
+            duration = timedelta(**{_SINCE_UNITS[match[2]]: int(match[1])})
+            # Also reject a duration that reaches back past the first date.
+            datetime.now(UTC) - duration
+            return duration
+    raise click.BadParameter("use a number of days, hours or minutes, such as 7d, 12h or 30m")
+
+
 # -- repository hooks ---------------------------------------------------------
-
-
-def _claude_add(repo: Path, with_install: bool) -> None:
-    # The hook script installs thirdeye in the VM itself, so there is no install file.
-    try:
-        written = claude_project.install_project_hooks(repo)
-    except claude_project.ProjectSettingsError as exc:
-        raise click.ClickException(str(exc)) from exc
-    click.echo(f"  Wrote {written['settings']} ({written['added']} hook events added)")
-    click.echo(f"  Wrote {written['shim']}")
-    click.echo(f"  Wrote {repo / claude_project.PROJECT_ATTRIBUTES_REL}")
-    if claude_commands.below_git_root(repo):
-        click.echo(
-            f"Warning: {repo.absolute()} is not the top of its git repository; "
-            "Claude Code reads hooks from the repository root.",
-            err=True,
-        )
-    if claude_commands.ignored_by_git(repo):
-        click.echo(claude_commands.IGNORED_WARNING, err=True)
-
-
-def _claude_remove(repo: Path) -> None:
-    try:
-        result = claude_project.uninstall_project_hooks(repo)
-    except claude_project.ProjectSettingsError as exc:
-        raise click.ClickException(str(exc)) from exc
-    shim = "shim removed" if result["shim_removed"] else "no shim to remove"
-    click.echo(f"  Removed {result['removed']} hook entries; {shim}")
-
-
-def _claude_hooks(repo: Path) -> dict[str, Any]:
-    try:
-        return claude_project.project_hooks_status(repo)
-    except claude_project.ProjectSettingsError as exc:
-        raise click.ClickException(str(exc)) from exc
 
 
 def _write_agent_environment(hooks: cursor_install.CursorProjectHooks) -> None:
@@ -186,17 +175,7 @@ def _copilot_hooks(repo: Path) -> dict[str, Any]:
 # -- what installs thirdeye in the cloud environment --------------------------
 
 
-def _claude_setup(package: str | None) -> tuple[str, str]:
-    return claude_commands.setup_script(package)
-
-
-def _no_package(package: str | None) -> None:
-    if package is not None:
-        raise click.UsageError("--package applies to Claude Code")
-
-
-def _agents_setup(package: str | None) -> tuple[str, str]:
-    _no_package(package)
+def _agents_setup() -> tuple[str, str]:
     document = {"install": cursor_install._ENVIRONMENT_INSTALL_CMD}
     return json.dumps(document, indent=2) + "\n", (
         "Save this as .cursor/environment.json in the repository; Cursor and Grok Build cloud\n"
@@ -205,8 +184,7 @@ def _agents_setup(package: str | None) -> tuple[str, str]:
     )
 
 
-def _copilot_setup(package: str | None) -> tuple[str, str]:
-    _no_package(package)
+def _copilot_setup() -> tuple[str, str]:
     return copilot_project._WORKFLOW_YAML, (
         "Save this as .github/workflows/copilot-setup-steps.yml in the repository; the Copilot\n"
         "coding agent runs it before it starts.\n"
@@ -236,69 +214,11 @@ def _echo_started(status: ServiceStatus) -> None:
         click.echo(f"  {status.detail}")
 
 
-def _claude_start(config: Config, owner: str | None, all_owners: bool) -> None:
-    try:
-        current = watch_service_status(config)
-    except _SERVICE_ERRORS as exc:
-        raise click.ClickException(str(exc)) from exc
-    if current.installed and current.running and owner is None and not all_owners:
-        click.echo(f"  Watcher already running ({current.backend})")
-        return
-    token = config.persisted_logfire_settings().read_token
-    if not token:
-        token = click.prompt(
-            "  Logfire read token, to pull Claude Code cloud sessions", hide_input=True
-        ).strip()
-    if not token:
-        raise click.ClickException("a Logfire read token is required")
-    keep = None if all_owners else owner or read_default_owner(config)
-    _echo_started(claude_commands.enable_cloud_capture(config, token, owner=keep))
-
-
-def _claude_stop(config: Config, clear: bool) -> None:
-    try:
-        uninstall_watch_service(config)
-    except _SERVICE_ERRORS as exc:
-        raise click.ClickException(str(exc)) from exc
-    click.echo("  Watcher stopped and removed")
-    if clear:
-        persisted = config.persisted_logfire_settings()
-        config.write_logfire_settings(replace(persisted, read_token=None))
-        click.echo("  Removed the saved Logfire read token")
-
-
-def _claude_watcher(config: Config) -> dict[str, Any]:
-    try:
-        service = watch_service_status(config)
-    except _SERVICE_ERRORS as exc:
-        raise click.ClickException(str(exc)) from exc
-    owner = read_default_owner(config)
-    sync: dict[str, Any] = read_claude_sync_state(config, owner)
-    tokens = (config.logfire.read_token, config.persisted_logfire_settings().read_token)
-    if sync["last_error"] is not None:
-        sync["last_error"] = claude_commands.scrub(str(sync["last_error"]), *tokens)
-    return {
-        "service": _service(service),
-        "credential": bool(config.logfire.read_token),
-        "owner": owner,
-        "sync": sync,
-    }
-
-
-def _claude_sync(
-    config: Config, owner: str | None, all_owners: bool, since: timedelta | None
-) -> None:
-    summary = claude_commands.pull_once(config, owner=owner, all_owners=all_owners, since=since)
-    click.echo(f"  {summary}")
-
-
 def _agents_credential(config: Config) -> bool:
     return bool(redact_secret_status(load_cursor_cloud_config(config))["has_api_key"])
 
 
-def _agents_sync(
-    config: Config, owner: str | None, all_owners: bool, since: timedelta | None
-) -> None:
+def _agents_sync(config: Config, since: timedelta | None) -> None:
     start = None if since is None else datetime.now(UTC) - since
     try:
         found = sync_cloud_agents(config, since=start)
@@ -310,19 +230,11 @@ def _agents_sync(
     )
 
 
-def _claude_watch(
-    ctx: click.Context, interval: float | None, owner: str | None, all_owners: bool, service: bool
-) -> None:
-    claude_commands.run_watch(interval, owner, all_owners, service)
-
-
 _AGENTS_INTERVAL_S = 5.0
 _AGENTS_MIN_INTERVAL_S = 0.1
 
 
-def _agents_watch(
-    ctx: click.Context, interval: float | None, owner: str | None, all_owners: bool, service: bool
-) -> None:
+def _agents_watch(ctx: click.Context, interval: float | None, service: bool) -> None:
     if interval is None:
         interval = _AGENTS_INTERVAL_S
     if not math.isfinite(interval) or interval < _AGENTS_MIN_INTERVAL_S:
@@ -340,7 +252,7 @@ def _agents_watch(
     )
 
 
-def _agents_start(config: Config, owner: str | None, all_owners: bool) -> None:
+def _agents_start(config: Config) -> None:
     try:
         current = cloud_watch_service_status(config)
         if current.installed and current.running:
@@ -380,25 +292,16 @@ def _agents_watcher(config: Config) -> dict[str, Any]:
 @dataclass(frozen=True)
 class _Watcher:
     credential: str
-    start: Callable[[Config, str | None, bool], None]
+    start: Callable[[Config], None]
     stop: Callable[[Config, bool], None]
     status: Callable[[Config], dict[str, Any]]
     has_credential: Callable[[Config], bool]
-    sync: Callable[[Config, str | None, bool, timedelta | None], None]
-    watch: Callable[[click.Context, float | None, str | None, bool, bool], None]
+    sync: Callable[[Config, timedelta | None], None]
+    watch: Callable[[click.Context, float | None, bool], None]
 
 
 # Cursor and Grok Build cloud agents are read through one API, by one watcher.
 _WATCHERS = {
-    "claude": _Watcher(
-        "Logfire read token",
-        _claude_start,
-        _claude_stop,
-        _claude_watcher,
-        lambda config: bool(config.logfire.read_token),
-        _claude_sync,
-        _claude_watch,
-    ),
     "agents": _Watcher(
         "Cloud API key",
         _agents_start,
@@ -411,6 +314,17 @@ _WATCHERS = {
 }
 
 
+# What a cloud environment needs so that its sessions' traces are sent, by destination.
+_EXPORT = {
+    LOGFIRE: ["THIRDEYE_LOGFIRE_TOKEN=<Logfire write token>"],
+    OTLP: [
+        "THIRDEYE_OTEL_ENDPOINT=<OTLP/HTTP URL>",
+        "THIRDEYE_OTEL_HEADERS=<name=value,...>  (optional, the endpoint's credentials)",
+        "THIRDEYE_OTEL_CONTENT=full  (optional, to send prompts and output too)",
+    ],
+}
+
+
 @dataclass(frozen=True)
 class _Platform:
     label: str
@@ -418,26 +332,22 @@ class _Platform:
     add: Callable[[Path, bool], None]
     remove: Callable[[Path], None]
     hooks: Callable[[Path], dict[str, Any]]
-    setup: Callable[[str | None], tuple[str, str]]
-    environment: str
+    setup: Callable[[], tuple[str, str]]
+    # Where the settings are, then the lines to set; ``{prefix}`` goes before a variable.
+    where: str
+    prefix: str = ""
+    after: tuple[str, ...] = ()
+
+    def environment(self, destination: str | None) -> str:
+        if destination is None:
+            lines = [*_EXPORT[LOGFIRE], "or, for another OTLP endpoint:", *_EXPORT[OTLP]]
+        else:
+            lines = _EXPORT[destination]
+        named = [self.prefix + line if line.startswith("THIRDEYE_") else line for line in lines]
+        return "\n".join([self.where, *(f"  {line}" for line in [*named, *self.after])])
 
 
 _PLATFORMS = {
-    "claude": _Platform(
-        "Claude Code",
-        "claude",
-        _claude_add,
-        _claude_remove,
-        _claude_hooks,
-        _claude_setup,
-        """\
-Claude Code (claude.ai/code, environment settings)
-  Network access: allow the Logfire host for your region (for example logfire-us.pydantic.dev)
-  THIRDEYE_LOGFIRE_TOKEN=<Logfire write token>
-  THIRDEYE_CLOUD_OWNER=<your name>  (optional, for shared Logfire projects)
-  Anyone who can use the environment can read these; use a write-only token.
-  Only single-repo cloud sessions read the repository's hooks.""",
-    ),
     "cursor": _Platform(
         "Cursor",
         "agents",
@@ -445,12 +355,12 @@ Claude Code (claude.ai/code, environment settings)
         _cursor_remove,
         _cursor_hooks,
         _agents_setup,
-        """\
-Cursor (Cloud Agent settings, Runtime Secrets)
-  THIRDEYE_LOGFIRE_TOKEN=<Logfire write token>
-  THIRDEYE_OTEL_SYNC=1
-  THIRDEYE_CURSOR_CLOUD=1
-  THIRDEYE_CURSOR_ADMIN_API_KEY=<Admin API key>  (optional, for usage)""",
+        "Cursor (Cloud Agent settings, Runtime Secrets)",
+        after=(
+            "THIRDEYE_OTEL_SYNC=1",
+            "THIRDEYE_CURSOR_CLOUD=1",
+            "THIRDEYE_CURSOR_ADMIN_API_KEY=<Admin API key>  (optional, for usage)",
+        ),
     ),
     "grok": _Platform(
         "Grok Build",
@@ -459,11 +369,8 @@ Cursor (Cloud Agent settings, Runtime Secrets)
         _grok_remove,
         _grok_hooks,
         _agents_setup,
-        """\
-Grok Build (Cloud Agent settings, Runtime Secrets)
-  THIRDEYE_LOGFIRE_TOKEN=<Logfire write token>
-  THIRDEYE_OTEL_SYNC=1
-  THIRDEYE_GROK_CLOUD=1""",
+        "Grok Build (Cloud Agent settings, Runtime Secrets)",
+        after=("THIRDEYE_OTEL_SYNC=1", "THIRDEYE_GROK_CLOUD=1"),
     ),
     "copilot": _Platform(
         "Copilot",
@@ -472,9 +379,8 @@ Grok Build (Cloud Agent settings, Runtime Secrets)
         _copilot_remove,
         _copilot_hooks,
         _copilot_setup,
-        """\
-Copilot (repository settings, Environments, copilot)
-  Secret THIRDEYE_LOGFIRE_TOKEN=<Logfire write token>""",
+        "Copilot (repository settings, Environments, copilot)",
+        prefix="Secret ",
     ),
 }
 
@@ -513,11 +419,16 @@ def _watchers(names: list[str]) -> list[tuple[str, str]]:
     return [(key, " and ".join(labels)) for key, labels in found.items()]
 
 
-def environment_notes(names: list[str], *, hooks: bool = True) -> str:
-    """What to set in each platform's cloud environment, which thirdeye cannot set itself."""
+def environment_notes(
+    names: list[str], *, hooks: bool = True, destination: str | None = None
+) -> str:
+    """What to set in each platform's cloud environment, which thirdeye cannot set itself.
+
+    Without a ``destination``, both ways to send traces are shown.
+    """
     start = "Commit the new files, then set these" if hooks else "Set these"
     lines = [f"{start} in each cloud environment:"]
-    lines += [_PLATFORMS[name].environment for name in names]
+    lines += [_PLATFORMS[name].environment(destination) for name in names]
     return "\n".join(lines)
 
 
@@ -556,25 +467,22 @@ def cloud_group() -> None:
     "(.cursor/environment.json, .github/workflows/copilot-setup-steps.yml).",
 )
 @click.option(
-    "--owner", help="Claude Code: only pull sessions sent with this THIRDEYE_CLOUD_OWNER."
+    "--destination",
+    type=click.Choice(DESTINATIONS),
+    help="Where cloud sessions send traces: Logfire, or another OTLP endpoint. "
+    "Without it, the notes follow your saved export settings, or show both.",
 )
-@click.option("--all-owners", is_flag=True, help="Claude Code: pull every session again.")
 def add(
     project_dir: Path | None,
+    destination: str | None,
     no_hooks: bool,
     no_watcher: bool,
     no_install: bool,
-    owner: str | None,
-    all_owners: bool,
     **flags: bool,
 ) -> None:
     names = _chosen(flags)
     if no_hooks and no_watcher:
         raise click.UsageError("--no-hooks and --no-watcher leave nothing to do")
-    if owner is not None and all_owners:
-        raise click.UsageError("--owner and --all-owners cannot be used together")
-    if (owner is not None or all_owners) and ("claude" not in names or no_watcher):
-        raise click.UsageError("--owner and --all-owners apply to the Claude Code watcher")
     repo = project_dir or Path.cwd()
     steps = _Steps()
     # Hooks first: a credential prompt that is cancelled then loses nothing.
@@ -582,13 +490,14 @@ def add(
         for name in names:
             click.echo(f"{_PLATFORMS[name].label} hooks")
             steps.run(_PLATFORMS[name].add, repo, not no_install)
+    config = Config.load()
     if not no_watcher:
-        config = Config.load()
         for key, labels in _watchers(names):
             click.echo(f"{labels} watcher")
-            steps.run(_WATCHERS[key].start, config, owner, all_owners)
+            steps.run(_WATCHERS[key].start, config)
     click.echo()
-    click.echo(environment_notes(names, hooks=not no_hooks))
+    destination = destination or _saved_destination(config)
+    click.echo(environment_notes(names, hooks=not no_hooks, destination=destination))
     steps.finish()
 
 
@@ -638,8 +547,6 @@ def _echo_status(name: str, report: dict[str, Any], repo: Path) -> None:
     click.echo(_PLATFORMS[name].label)
     hooks = report["hooks"]
     line = "installed" if hooks["installed"] else "not installed"
-    if "events" in hooks:
-        line += f" ({hooks['events']} events)"
     click.echo(f"  hooks        : {line} in {repo}")
     watcher = report["watcher"]
     if watcher is None:
@@ -648,15 +555,11 @@ def _echo_status(name: str, report: dict[str, Any], repo: Path) -> None:
     credential = _WATCHERS[_PLATFORMS[name].watcher or ""].credential
     click.echo(f"  watcher      : {_watcher_line(watcher['service'])}")
     click.echo(f"  credential   : {credential} {'saved' if watcher['credential'] else 'missing'}")
-    if "owner" in watcher:
-        click.echo(f"  owner filter : {watcher['owner'] or '(none)'}")
     if "sessions" in watcher:
         click.echo(f"  sessions     : {watcher['sessions']}")
     sync = watcher["sync"]
     click.echo(f"  last sync    : {sync['last_run'] or 'never'}")
     click.echo(f"  synced up to : {sync['watermark'] or 'never'}")
-    if "last_error" in sync:
-        click.echo(f"  last error   : {sync['last_error'] or '(none)'}")
 
 
 @cloud_group.command("status", help="Show each platform's hooks, watcher and sync state.")
@@ -689,18 +592,12 @@ def status(project_dir: Path | None, as_json: bool, **flags: bool) -> None:
 @_platform_flags
 @click.option(
     "--since",
-    callback=claude_commands.parse_since,
+    callback=_parse_since,
     help="Fetch from this long ago, such as 7d, 12h or 30m, instead of continuing.",
 )
-@click.option("--owner", help="Claude Code: only pull sessions sent with this owner.")
-@click.option("--all-owners", is_flag=True, help="Claude Code: ignore the saved owner filter.")
-def sync(since: timedelta | None, owner: str | None, all_owners: bool, **flags: bool) -> None:
+def sync(since: timedelta | None, **flags: bool) -> None:
     named = any(flags.values())
     names = _chosen(flags, default_all=True)
-    if owner is not None and all_owners:
-        raise click.UsageError("--owner and --all-owners cannot be used together")
-    if (owner is not None or all_owners) and "claude" not in names:
-        raise click.UsageError("--owner and --all-owners apply to Claude Code")
     config = Config.load()
     targets = _watchers(names)
     if not named:
@@ -715,7 +612,7 @@ def sync(since: timedelta | None, owner: str | None, all_owners: bool, **flags: 
     steps = _Steps()
     for key, labels in targets:
         click.echo(labels)
-        steps.run(_WATCHERS[key].sync, config, owner, all_owners, since)
+        steps.run(_WATCHERS[key].sync, config, since)
     steps.finish()
 
 
@@ -742,45 +639,28 @@ def list_cloud(
 @cloud_group.command("watch", help="Pull a platform's cloud sessions on an interval until stopped.")
 @_platform_flags
 @click.option("--interval", type=float, help="Seconds between passes.")
-@click.option("--owner", help="Claude Code: only pull sessions sent with this owner.")
-@click.option("--all-owners", is_flag=True, help="Claude Code: ignore the saved owner filter.")
 @click.option("--service", is_flag=True, help="Run quietly, as the background service does.")
 @click.pass_context
-def watch(
-    ctx: click.Context,
-    interval: float | None,
-    owner: str | None,
-    all_owners: bool,
-    service: bool,
-    **flags: bool,
-) -> None:
+def watch(ctx: click.Context, interval: float | None, service: bool, **flags: bool) -> None:
     targets = _watchers(_chosen(flags))
     if not targets:
         raise click.ClickException(
             "Copilot cloud runs are not copied to this machine, so there is nothing to watch"
         )
-    if len(targets) > 1:
-        raise click.UsageError(
-            "watch runs one watcher at a time: --claude, or --cursor and --grok (which share one)"
-        )
+    # Cursor and Grok Build share the one watcher there is.
     [(key, _)] = targets
-    if owner is not None and all_owners:
-        raise click.UsageError("--owner and --all-owners cannot be used together")
-    if (owner is not None or all_owners) and key != "claude":
-        raise click.UsageError("--owner and --all-owners apply to Claude Code")
-    _WATCHERS[key].watch(ctx, interval, owner, all_owners, service)
+    _WATCHERS[key].watch(ctx, interval, service)
 
 
 @cloud_group.command(
     "setup", help="Print what installs thirdeye in a platform's cloud environment."
 )
 @_platform_flags
-@click.option("--package", help="Claude Code: what to install in the VM, a pip requirement or URL.")
-def setup(package: str | None, **flags: bool) -> None:
+def setup(**flags: bool) -> None:
     renderers = list(dict.fromkeys(_PLATFORMS[name].setup for name in _chosen(flags)))
     if len(renderers) > 1:
         raise click.UsageError("setup prints one platform's file at a time")
-    text, notes = renderers[0](package)
+    text, notes = renderers[0]()
     # Only the file goes to stdout, so it can be piped to a file or the clipboard.
     click.echo(text, nl=False)
     click.echo(notes, err=True)

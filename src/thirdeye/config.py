@@ -100,21 +100,15 @@ class LogfireSettings:
     just for the current environment/session, so ``thirdeye logfire enable`` is
     a one-time setup step. ``api_key`` is a separate project key with managed
     dataset write scope; keeping it separate prevents dataset setup from
-    changing live trace ingestion. ``read_token`` is a project read token.
+    changing live trace ingestion.
     """
 
     enabled: bool = False
     token: str | None = None
     api_key: str | None = None
-    read_token: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "enabled": self.enabled,
-            "token": self.token,
-            "api_key": self.api_key,
-            "read_token": self.read_token,
-        }
+        return {"enabled": self.enabled, "token": self.token, "api_key": self.api_key}
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any] | None) -> LogfireSettings:
@@ -123,7 +117,6 @@ class LogfireSettings:
             enabled=bool(raw.get("enabled", False)),
             token=raw.get("token") or None,
             api_key=raw.get("api_key") or None,
-            read_token=raw.get("read_token") or None,
         )
 
 
@@ -267,7 +260,7 @@ def _read_config_yaml(config_file: Path) -> dict[str, Any]:
 
 def _has_secrets(data: dict[str, Any]) -> bool:
     for section_key, secret_keys in (
-        ("logfire", ("token", "api_key", "read_token")),
+        ("logfire", ("token", "api_key")),
         ("cursor", ("api_key", "admin_api_key")),
     ):
         section = data.get(section_key)
@@ -317,7 +310,6 @@ class Config:
         token = base_logfire.token
         enabled = base_logfire.enabled
         api_key = base_logfire.api_key
-        read_token = base_logfire.read_token
 
         env_token = os.environ.get("THIRDEYE_LOGFIRE_TOKEN", "").strip()
         if env_token:
@@ -329,9 +321,6 @@ class Config:
         env_api_key = os.environ.get("THIRDEYE_LOGFIRE_API_KEY", "").strip()
         if env_api_key:
             api_key = env_api_key
-        env_read_token = os.environ.get("THIRDEYE_LOGFIRE_READ_TOKEN", "").strip()
-        if env_read_token:
-            read_token = env_read_token
 
         base_cursor = CursorSettings.from_dict(raw.get("cursor"))
         cursor_api_key = (
@@ -357,9 +346,7 @@ class Config:
         return cls(
             root=resolved,
             capture_env_patterns=patterns,
-            logfire=LogfireSettings(
-                enabled=enabled, token=token, api_key=api_key, read_token=read_token
-            ),
+            logfire=LogfireSettings(enabled=enabled, token=token, api_key=api_key),
             cursor=CursorSettings(
                 api_key=cursor_api_key,
                 admin_api_key=cursor_admin_api_key,

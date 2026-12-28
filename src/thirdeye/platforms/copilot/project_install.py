@@ -76,12 +76,21 @@ jobs:
       - name: Configure thirdeye Copilot Cloud tracing
         env:
           THIRDEYE_LOGFIRE_TOKEN: ${{ secrets.THIRDEYE_LOGFIRE_TOKEN }}
+          THIRDEYE_OTEL_ENDPOINT: ${{ secrets.THIRDEYE_OTEL_ENDPOINT }}
+          THIRDEYE_OTEL_HEADERS: ${{ secrets.THIRDEYE_OTEL_HEADERS }}
+          THIRDEYE_OTEL_CONTENT: ${{ secrets.THIRDEYE_OTEL_CONTENT }}
         run: |
           if [ -n "${GITHUB_ENV:-}" ]; then
             echo "THIRDEYE_COPILOT_CLOUD=1" >> "$GITHUB_ENV"
-            if [ -n "$THIRDEYE_LOGFIRE_TOKEN" ]; then
-              echo "THIRDEYE_LOGFIRE_TOKEN=$THIRDEYE_LOGFIRE_TOKEN" >> "$GITHUB_ENV"
-            fi
+            keep() {
+              if [ -n "$2" ]; then
+                echo "$1=$2" >> "$GITHUB_ENV"
+              fi
+            }
+            keep THIRDEYE_LOGFIRE_TOKEN "$THIRDEYE_LOGFIRE_TOKEN"
+            keep THIRDEYE_OTEL_ENDPOINT "$THIRDEYE_OTEL_ENDPOINT"
+            keep THIRDEYE_OTEL_HEADERS "$THIRDEYE_OTEL_HEADERS"
+            keep THIRDEYE_OTEL_CONTENT "$THIRDEYE_OTEL_CONTENT"
           fi
 """
 
