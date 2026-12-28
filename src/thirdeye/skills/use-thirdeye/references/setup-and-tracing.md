@@ -178,14 +178,6 @@ and flush synchronously on `agentStop`/`sessionEnd`. Normal `sync` and `reconcil
 refresh local derived state only; export eligibility for historical CLI archives
 is opt-in via `thirdeye copilot sync --export` or `thirdeye copilot reconcile --export`.
 
-## Claude Code cloud sessions
-
-`thirdeye add --claude` covers sessions on this machine. Claude Code cloud
-sessions are captured by hooks committed to the repository plus a watcher on this
-machine. `thirdeye cloud add --claude` sets up both.
-`thirdeye setup` offers both once Claude Code tracing is set up. See
-[Claude Code cloud sessions](grok-and-cloud-setup.md#claude-code-cloud-sessions).
-
 ## Grok Build, Headless VMs, and Cloud Agents
 
 See [grok-and-cloud-setup.md](grok-and-cloud-setup.md) for dedicated setup steps
