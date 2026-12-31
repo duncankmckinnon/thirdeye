@@ -23,7 +23,12 @@ def _config(tmp_path: Path) -> Config:
 
 
 def _closed_turn(
-    *, prompt_at: int, call_at: int, call_end: int, name: str = "1", status: str | None = "completed"
+    *,
+    prompt_at: int,
+    call_at: int,
+    call_end: int,
+    name: str = "1",
+    status: str | None = "completed",
 ) -> Turn:
     call = ModelCall(
         id=f"c{name}",
