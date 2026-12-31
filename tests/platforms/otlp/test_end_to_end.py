@@ -65,7 +65,7 @@ def endpoint(cfg: Config) -> Iterator[str]:
     )
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
-        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]})
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
         thread.start()
         try:
             _wait_for(lambda: server.started)
@@ -74,6 +74,7 @@ def endpoint(cfg: Config) -> Iterator[str]:
             server.should_exit = True
             thread.join(15)
             assert not thread.is_alive()
+            assert "otlp-receiver" not in {each.name for each in threading.enumerate()}
 
 
 def _emit_turn(endpoint: str) -> str:
