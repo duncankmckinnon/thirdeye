@@ -83,3 +83,11 @@ def eval_def_path(thirdeye_home: Path, name: str) -> Path:
 
 def eval_agents_config_path(thirdeye_home: Path) -> Path:
     return thirdeye_home / "eval-agents.yaml"
+
+
+def received_root(thirdeye_home: Path) -> Path:
+    return thirdeye_home / "received"
+
+
+def received_trace_dir(thirdeye_home: Path, trace_id: str) -> Path:
+    return received_root(thirdeye_home) / trace_id
