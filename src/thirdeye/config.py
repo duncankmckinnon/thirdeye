@@ -10,6 +10,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 import yaml
 
 from thirdeye._compat import fsops
+from thirdeye.platforms.otlp.constants import DEFAULT_PORT
 
 
 def default_root() -> Path:
@@ -128,6 +129,24 @@ DEFAULT_OTEL_NAME = "default"
 
 OTEL_CONTENT_FULL = "full"
 OTEL_CONTENT_METADATA = "metadata"
+
+
+@dataclass(frozen=True)
+class ReceiverSettings:
+    """The OTLP receiver's settings, config.yaml's ``receiver`` key."""
+
+    port: int = DEFAULT_PORT
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"port": self.port}
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> ReceiverSettings:
+        port = raw.get("port") if isinstance(raw, dict) else None
+        # bool is an int subclass, and `port: true` is not port 1.
+        if type(port) is not int or not 0 < port < 65536:
+            return cls()
+        return cls(port=port)
 
 
 def _coerce_pairs(value: Any) -> tuple[tuple[str, str], ...]:
@@ -293,6 +312,7 @@ class Config:
     logfire: LogfireSettings = field(default_factory=LogfireSettings)
     cursor: CursorSettings = field(default_factory=CursorSettings)
     otel: tuple[OtelSettings, ...] = ()
+    receiver: ReceiverSettings = field(default_factory=ReceiverSettings)
 
     @classmethod
     def load(cls, root: Path | None = None) -> Config:
@@ -353,19 +373,38 @@ class Config:
                 api_base=cursor_api_base,
             ),
             otel=_otel_with_env(_otel_from_yaml(raw)),
+            receiver=ReceiverSettings.from_dict(raw.get("receiver")),
         )
 
     def export_destinations(self, platform: str) -> tuple[str, ...]:
         """Where sessions from ``platform`` are exported. Empty when nowhere."""
+        return self._destinations(platform)
+
+    def _destinations(self, platform: str | None = None) -> tuple[str, ...]:
+        """Enabled destinations; those taking ``platform`` when one is given."""
         destinations = []
         if self.logfire.enabled and self.logfire.token:
             destinations.append(LOGFIRE)
         destinations += [
             endpoint.destination
             for endpoint in self.otel
-            if endpoint.enabled and endpoint.endpoint and endpoint.accepts(platform)
+            if endpoint.enabled
+            and endpoint.endpoint
+            and (platform is None or endpoint.accepts(platform))
         ]
         return tuple(destinations)
+
+    def env_only_destinations(self) -> tuple[str, ...]:
+        """Destinations active now that config.yaml alone would not export to.
+
+        A background service does not see this shell's environment.
+        """
+        saved = replace(
+            self,
+            logfire=self.persisted_logfire_settings(),
+            otel=tuple(self.persisted_otel_endpoints().values()),
+        )._destinations()
+        return tuple(name for name in self._destinations() if name not in saved)
 
     def exports(self, platform: str) -> bool:
         return bool(self.export_destinations(platform))
@@ -413,6 +452,18 @@ class Config:
             data.pop("otel", None)
         _write_config_yaml(self.config_file, data)
         return replace(self, otel=endpoints)
+
+    def persisted_receiver_settings(self) -> ReceiverSettings:
+        """Read receiver settings directly from ``config.yaml``."""
+        raw = _read_config_yaml(self.config_file)
+        return ReceiverSettings.from_dict(raw.get("receiver"))
+
+    def write_receiver_settings(self, settings: ReceiverSettings) -> Config:
+        """Persist ``settings`` under ``receiver:`` in config.yaml, preserving other keys."""
+        data = _read_config_yaml(self.config_file)
+        data["receiver"] = settings.to_dict()
+        _write_config_yaml(self.config_file, data)
+        return replace(self, receiver=settings)
 
     def persisted_cursor_settings(self) -> CursorSettings:
         """Read Cursor / Grok Cloud settings directly from ``config.yaml``."""
