@@ -73,17 +73,19 @@ def safe_session_id(conversation_id: str | None, trace_id: str) -> str:
 def drafts_from_trace(spans: list[ReceivedSpan], *, abandoned: bool = False) -> list[SessionDraft]:
     """The trace's complete turns, grouped into the sessions they belong to.
 
-    With ``abandoned``, spans whose turn span never arrived are returned as one
-    interrupted turn.
+    Children are sent before their parents, so an agent span waits until every
+    span above it has arrived: one of them may be the agent it is nested in.
+    ``abandoned`` says nothing more is coming. Waiting agent spans are then turns
+    after all, and spans whose turn span never arrived form an interrupted turn.
     """
     if not spans:
         return []
-    trace = _Trace(spans)
+    trace = _Trace(spans, abandoned=abandoned)
     drafts: dict[tuple[str, str], SessionDraft] = {}
     for turn_span, members in trace.turns():
         turn = _finished_turn(trace, turn_span, members)
         _add_turn(drafts, turn, turn_span, members)
-    if abandoned and (leftovers := trace.outside_turns()):
+    if abandoned and (leftovers := trace.lost_spans()):
         _add_turn(drafts, _abandoned_turn(trace, leftovers), None, leftovers)
     return list(drafts.values())
 
@@ -94,7 +96,7 @@ def drafts_from_trace(spans: list[ReceivedSpan], *, abandoned: bool = False) -> 
 class _Trace:
     """The arrived spans of one trace, oldest first, and how they nest."""
 
-    def __init__(self, spans: list[ReceivedSpan]) -> None:
+    def __init__(self, spans: list[ReceivedSpan], *, abandoned: bool) -> None:
         self.spans = sorted(
             {span.span_id: span for span in spans}.values(),
             key=lambda span: (span.start_ms, span.span_id),
@@ -105,15 +107,24 @@ class _Trace:
         for span in self.spans:
             if _kind(span) in (_AGENT, _MODEL) and _usage(span):
                 self._usage_beneath.update(above.span_id for above in self._ancestors(span))
-        self._turns = self._find_turns()
+        self._turns = self._find_turns(abandoned)
 
     def turns(self) -> list[tuple[ReceivedSpan, list[ReceivedSpan]]]:
         """Each turn span with every span in its turn, itself included."""
         return self._turns
 
-    def outside_turns(self) -> list[ReceivedSpan]:
-        inside = {span.span_id for _, members in self._turns for span in members}
-        return [span for span in self.spans if span.span_id not in inside]
+    def lost_spans(self) -> list[ReceivedSpan]:
+        """Spans whose turn span never arrived.
+
+        Not those around a turn, such as a server request, and none at all in a
+        trace that finished: one with a turn and its root span.
+        """
+        if self._turns and any(span.parent_span_id is None for span in self.spans):
+            return []
+        placed = {span.span_id for _, members in self._turns for span in members}
+        for turn_span, _ in self._turns:
+            placed.update(above.span_id for above in self._ancestors(turn_span))
+        return [span for span in self.spans if span.span_id not in placed]
 
     def own_usage(self, span: ReceivedSpan) -> UsageDict:
         """The span's usage, unless spans beneath it report theirs."""
@@ -122,7 +133,7 @@ class _Trace:
     def enclosing_agent(self, span: ReceivedSpan) -> ReceivedSpan | None:
         return next((above for above in self._ancestors(span) if _kind(above) == _AGENT), None)
 
-    def _find_turns(self) -> list[tuple[ReceivedSpan, list[ReceivedSpan]]]:
+    def _find_turns(self, abandoned: bool) -> list[tuple[ReceivedSpan, list[ReceivedSpan]]]:
         if not any(_kind(span) == _AGENT for span in self.spans):
             root = next((span for span in self.spans if span.parent_span_id is None), None)
             return [(root, self.spans)] if root is not None else []
@@ -134,8 +145,14 @@ class _Trace:
         return [
             (span, members[span.span_id])
             for span in self.spans
-            if _kind(span) == _AGENT and self.enclosing_agent(span) is None
+            if _kind(span) == _AGENT
+            and self.enclosing_agent(span) is None
+            and (abandoned or self._reaches_root(span))
         ]
+
+    def _reaches_root(self, span: ReceivedSpan) -> bool:
+        """Whether every span above this one has arrived."""
+        return any(each.parent_span_id is None for each in (span, *self._ancestors(span)))
 
     def _ancestors(self, span: ReceivedSpan) -> Iterator[ReceivedSpan]:
         """Arrived ancestors, nearest first. Stops if the parents form a loop."""

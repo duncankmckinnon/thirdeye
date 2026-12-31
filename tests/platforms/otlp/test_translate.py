@@ -481,13 +481,82 @@ def test_abandoned_adds_nothing_when_every_span_has_its_turn():
 
 
 def test_abandoned_leftovers_come_beside_the_finished_turn():
+    turn_span = _agent("1", "f", at=(1_000, 9_000), attrs={"conversation.id": "c"})
     lost = _tool("9", "8", at=(9_500, 9_600))
-    done, rest = drafts_from_trace([*genai_trace(), lost], abandoned=True)
-    assert done == drafts_from_trace(genai_trace())[0]
+    done, rest = drafts_from_trace([turn_span, lost], abandoned=True)
+    assert (done.session.id, [t.status for t in done.session.turns]) == ("c", ["completed"])
     [turn] = rest.session.turns
     assert rest.session.id == TRACE and turn.status == "interrupted"
     [holder] = turn.calls
     assert holder.id == f"agent:abandoned:{TRACE}" and len(holder.tools) == 1
+
+
+def test_finished_antigravity_trace_is_never_abandoned():
+    spans = antigravity_trace()
+    assert drafts_from_trace(spans, abandoned=True) == drafts_from_trace(spans)
+
+
+def test_finished_agent_under_a_server_span_is_never_abandoned():
+    spans = [
+        make_span("POST /ask", span="1" * 16, start_ms=1_000, end_ms=9_000),
+        make_span("SELECT", span="2" * 16, parent="1" * 16),
+        _agent("3", "1", at=(2_000, 8_000)),
+    ]
+    [d] = drafts_from_trace(spans, abandoned=True)
+    assert [(t.id, t.status) for t in d.session.turns] == [("3" * 16, "completed")]
+    assert drafts_from_trace(spans) == [d]
+
+
+def test_span_around_a_turn_is_not_abandoned_work():
+    # The server span continues a trace whose root is in another process.
+    spans = [make_span("POST /ask", span="1" * 16, parent="f" * 16), _agent("2", "1")]
+    [d] = drafts_from_trace(spans, abandoned=True)
+    assert [(t.id, t.status) for t in d.session.turns] == [("2" * 16, "completed")]
+
+
+# --- agents whose parent has not arrived ---
+
+
+def test_nested_agent_waits_for_the_outer_one():
+    outer = _agent("1", attrs=_usage(30, 10))
+    inner = [
+        _agent("2", "1", at=(2_000, 5_000), attrs={**_usage(30, 10), "agent.name": "inner"}),
+        _chat("3", "2", at=(2_100, 4_000), attrs=_usage(30, 10)),
+    ]
+    assert drafts_from_trace(inner) == []
+    [d] = drafts_from_trace([*inner, outer])
+    [turn] = d.session.turns
+    assert turn.id == "1" * 16
+    assert [(c.agent, c.usage) for c in turn.calls] == [
+        ("inner", {"input_tokens": 30, "output_tokens": 10})
+    ]
+
+
+def test_agent_waits_when_a_span_further_up_is_missing():
+    spans = [_tool("2", "1"), _agent("3", "2")]
+    assert drafts_from_trace(spans) == []
+    [d] = drafts_from_trace([_agent("1"), *spans])
+    assert [t.id for t in d.session.turns] == ["1" * 16]
+
+
+@pytest.mark.parametrize("error,status", [(None, "completed"), ("boom", "errored")])
+def test_agent_with_a_remote_parent_is_a_turn_once_abandoned(error, status):
+    spans = [
+        _agent("1", "f", attrs={"conversation.id": "c"}, error=error),
+        _agent("2", "1", at=(2_000, 3_000), attrs={"agent.name": "inner"}),
+        _chat("3", "2", at=(2_100, 2_900)),
+    ]
+    assert drafts_from_trace(spans) == []
+    [d] = drafts_from_trace(spans, abandoned=True)
+    [turn] = d.session.turns
+    assert (d.session.id, turn.id, turn.status) == ("c", "1" * 16, status)
+    assert [c.agent for c in turn.calls] == ["inner"]
+
+
+def test_antigravity_turn_waits_for_its_session_span():
+    assert drafts_from_trace(antigravity_trace()[1:]) == []
+    [d] = drafts_from_trace(antigravity_trace()[1:], abandoned=True)
+    assert [t.status for t in d.session.turns] == ["completed"]
 
 
 # --- odd input ---
