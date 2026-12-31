@@ -14,7 +14,8 @@ import re
 import struct
 from collections.abc import Iterable, Iterator
 from contextlib import AbstractContextManager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
+from itertools import islice
 from pathlib import Path
 from typing import BinaryIO
 
@@ -38,6 +39,9 @@ class TraceState:
     written_turn_ids: list[str] = field(default_factory=list)
     last_written_ms: int | None = None
     closed: bool = False  # abandoned and written; later spans yield no events
+    # Set when the trace is given up on, before its turns are stored: how many log
+    # entries it had. Only those are ever translated from then on.
+    abandoned_entries: int | None = None
 
 
 def append_spans(root: Path, spans: Iterable[ReceivedSpan], *, received_ms: int) -> set[str]:
@@ -60,12 +64,15 @@ def append_spans(root: Path, spans: Iterable[ReceivedSpan], *, received_ms: int)
     return set(by_trace)
 
 
-def read_spans(root: Path, trace_id: str) -> list[ReceivedSpan]:
-    """The trace's spans by start time, the last received copy of each span id."""
+def read_spans(root: Path, trace_id: str, *, entries: int | None = None) -> list[ReceivedSpan]:
+    """The trace's spans by start time, the last received copy of each span id.
+
+    ``entries`` limits the read to that many entries from the start of the log.
+    """
     spans: dict[str, ReceivedSpan] = {}
     try:
         with (_trace_dir(root, trace_id) / _LOG_NAME).open("rb") as log:
-            for start, length in _entries(log):
+            for start, length, _ in islice(_entries(log), entries):
                 log.seek(start)
                 try:
                     span = decode_raw(log.read(length))
@@ -77,12 +84,32 @@ def read_spans(root: Path, trace_id: str) -> list[ReceivedSpan]:
     return sorted(spans.values(), key=lambda span: span.start_ms)
 
 
-def read_state(root: Path, trace_id: str) -> TraceState:
+def log_extent(root: Path, trace_id: str) -> tuple[int, int]:
+    """How many entries the trace's log has, and when the newest was received.
+
+    ``append_spans`` can be cut short between the log and the state, so the
+    state's ``last_received_ms`` may be missing or behind.
+    """
     try:
-        text = fsops.read_text(_trace_dir(root, trace_id) / _STATE_NAME)
+        with (_trace_dir(root, trace_id) / _LOG_NAME).open("rb") as log:
+            received = [received_ms for _, _, received_ms in _entries(log)]
     except FileNotFoundError:
+        return 0, 0
+    return len(received), max(received, default=0)
+
+
+def read_state(root: Path, trace_id: str) -> TraceState:
+    """The trace's state, or a new one if there is none that can be read."""
+    path = _trace_dir(root, trace_id) / _STATE_NAME
+    try:
+        saved = json.loads(fsops.read_text(path))
+    except (OSError, ValueError, RecursionError):
         return TraceState()
-    return TraceState(**json.loads(text))
+    if not isinstance(saved, dict):
+        return TraceState()
+    known = {f.name: saved[f.name] for f in fields(TraceState) if f.name in saved}
+    state = TraceState(**known)
+    return state if _is_valid(state) else TraceState()
 
 
 def write_state(root: Path, trace_id: str, state: TraceState) -> None:
@@ -146,25 +173,36 @@ def _trace_dir(root: Path, trace_id: str) -> Path:
     return received_trace_dir(root, trace_id)
 
 
-def _entries(log: BinaryIO) -> Iterator[tuple[int, int]]:
-    """``(offset, length)`` of each complete entry's span, stopping at a torn one."""
+def _is_valid(state: TraceState) -> bool:
+    return (
+        isinstance(state.last_received_ms, int)
+        and isinstance(state.written_turn_ids, list)
+        and all(isinstance(turn_id, str) for turn_id in state.written_turn_ids)
+        and isinstance(state.last_written_ms, int | None)
+        and isinstance(state.abandoned_entries, int | None)
+        and isinstance(state.closed, bool)
+    )
+
+
+def _entries(log: BinaryIO) -> Iterator[tuple[int, int, int]]:
+    """``(offset, length, received_ms)`` of each complete entry, stopping at a torn one."""
     size = log.seek(0, os.SEEK_END)
     position = 0
     while position + _HEADER.size <= size:
         log.seek(position)
-        length, _received_ms = _HEADER.unpack(log.read(_HEADER.size))
+        length, received_ms = _HEADER.unpack(log.read(_HEADER.size))
         start = position + _HEADER.size
         position = start + length
         if position > size:
             return
-        yield start, length
+        yield start, length, received_ms
 
 
 def _append(path: Path, entries: bytes) -> None:
     with path.open("a+b") as log:
         # Cut off an entry torn by a crash, or everything after it would be lost.
         end = 0
-        for start, length in _entries(log):
+        for start, length, _ in _entries(log):
             end = start + length
         log.truncate(end)
         log.write(entries)

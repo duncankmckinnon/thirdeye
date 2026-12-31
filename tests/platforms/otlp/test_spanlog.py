@@ -9,6 +9,7 @@ from thirdeye.platforms.otlp.constants import LOG_RETENTION_MS
 from thirdeye.platforms.otlp.spanlog import (
     TraceState,
     append_spans,
+    log_extent,
     read_spans,
     read_state,
     sweep,
@@ -70,6 +71,37 @@ def test_append_keeps_the_other_state_fields(tmp_path):
         write_state(tmp_path, "a" * 32, TraceState(1, ["t1"], 7, True))
     append_spans(tmp_path, [make_span("x", span="1" * 16)], received_ms=9)
     assert read_state(tmp_path, "a" * 32) == TraceState(9, ["t1"], 7, True)
+
+
+def test_log_extent_counts_complete_entries(tmp_path):
+    trace = "a" * 32
+    assert log_extent(tmp_path, trace) == (0, 0)
+    append_spans(tmp_path, [make_span("a", span="1" * 16)], received_ms=5)
+    append_spans(tmp_path, [make_span("b", span="2" * 16)], received_ms=8)
+    with (received_trace_dir(tmp_path, trace) / "spans.alog").open("ab") as f:
+        f.write(b"\x00" * 7)
+    assert log_extent(tmp_path, trace) == (2, 8)
+    assert [s.name for s in read_spans(tmp_path, trace, entries=1)] == ["a"]
+
+
+def test_state_without_newer_fields_or_with_unknown_ones_is_read(tmp_path):
+    append_spans(tmp_path, [make_span("a", span="1" * 16)], received_ms=5)
+    path = received_trace_dir(tmp_path, "a" * 32) / "state.json"
+    path.write_text('{"last_received_ms": 5, "closed": true, "from_later": 1}', encoding="utf-8")
+    assert read_state(tmp_path, "a" * 32) == TraceState(last_received_ms=5, closed=True)
+
+
+@pytest.mark.parametrize(
+    "content", [b"", b"{", b"\xff\xfe", b"[]", b'{"written_turn_ids": null}', b'{"closed": 1}']
+)
+def test_invalid_state_reads_as_new(tmp_path, content):
+    trace = "a" * 32
+    append_spans(tmp_path, [make_span("a", span="1" * 16)], received_ms=5)
+    (received_trace_dir(tmp_path, trace) / "state.json").write_bytes(content)
+    assert read_state(tmp_path, trace) == TraceState()
+    assert sweep(tmp_path, now_ms=1) == 0
+    append_spans(tmp_path, [make_span("b", span="2" * 16)], received_ms=9)
+    assert read_state(tmp_path, trace) == TraceState(last_received_ms=9)
 
 
 def test_spans_are_split_by_trace(tmp_path):

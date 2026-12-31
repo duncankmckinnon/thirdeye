@@ -9,7 +9,7 @@ import pytest
 from thirdeye.config import Config, LogfireSettings
 from thirdeye.meta import read_meta
 from thirdeye.paths import meta_path, received_trace_dir, session_dir, usage_log_path
-from thirdeye.platforms.otlp import sync
+from thirdeye.platforms.otlp import spanlog, sync
 from thirdeye.platforms.otlp.constants import LOG_RETENTION_MS
 from thirdeye.platforms.otlp.decode import ReceivedSpan
 from thirdeye.platforms.otlp.spanlog import append_spans, read_state
@@ -325,6 +325,106 @@ def test_one_failing_trace_does_not_hold_up_the_rest(
     assert sync_due(cfg, now_ms=10) > 0
     assert session_dir(cfg.root, AGENT, "conv-2").is_dir()
     assert read_state(cfg.root, TRACE).written_turn_ids == []
+    assert "disk trouble" in usage_log_path(cfg.root).read_text("utf-8")
+
+
+def _fail_once(monkeypatch: pytest.MonkeyPatch, target: Any, name: str) -> None:
+    real, failures = getattr(target, name), [OSError("disk trouble")]
+
+    def run(*args: Any, **kwargs: Any) -> Any:
+        if failures:
+            raise failures.pop()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, run)
+
+
+@pytest.mark.parametrize("earlier_batch", [False, True])
+def test_unrecorded_receive_time_is_not_abandonment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, earlier_batch: bool
+) -> None:
+    cfg, now = _config(tmp_path), 10 * ABANDONED_AFTER_MS
+    first, *rest = _children()
+    if earlier_batch:
+        append_spans(cfg.root, [first], received_ms=1)
+    _fail_once(monkeypatch, spanlog, "write_state")
+    with pytest.raises(OSError):
+        append_spans(cfg.root, [first, *rest], received_ms=now)
+    assert sync_trace(cfg, TRACE, now_ms=now + 10) == 0
+    assert not read_state(cfg.root, TRACE).closed
+    append_spans(cfg.root, _turn_span(), received_ms=now + 20)
+    assert sync_trace(cfg, TRACE, now_ms=now + 30) == 6
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_interrupted_close_does_not_store_the_turn_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored: bool
+) -> None:
+    cfg = _config(tmp_path)
+    append_spans(cfg.root, _children(), received_ms=0)
+    _fail_once(monkeypatch, sync, "_record" if stored else "store_session")
+    with pytest.raises(OSError):
+        sync_trace(cfg, TRACE, now_ms=ABANDONED_AFTER_MS)
+    assert not read_state(cfg.root, TRACE).closed
+    append_spans(cfg.root, _turn_span(), received_ms=ABANDONED_AFTER_MS)
+    added = sync_trace(cfg, TRACE, now_ms=ABANDONED_AFTER_MS + 1)
+    assert (added == 0) is stored
+    assert _types(cfg, AGENT, TRACE).count("assistant_message") == 1
+    assert not session_dir(cfg.root, AGENT, "conv-1").exists()
+    state = read_state(cfg.root, TRACE)
+    assert (state.closed, state.last_written_ms) == (True, ABANDONED_AFTER_MS + 1)
+
+
+@pytest.mark.parametrize("abandoned", [False, True])
+def test_failed_session_does_not_lose_the_others(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exported: list[tuple[Any, ...]],
+    abandoned: bool,
+) -> None:
+    cfg = _config(tmp_path, logfire=True)
+    second = _agent_span(span="6" * 16, end_ms=20_000, conversation="conv-2")
+    append_spans(cfg.root, [_agent_span(), second], received_ms=0)
+    store, failures = sync.store_session, [OSError("disk trouble")]
+
+    def fail_second_once(config: Config, platform: str, session: Any, **kwargs: Any) -> Any:
+        if session.id == "conv-2" and failures:
+            raise failures.pop()
+        return store(config, platform, session, **kwargs)
+
+    monkeypatch.setattr(sync, "store_session", fail_second_once)
+    now = ABANDONED_AFTER_MS if abandoned else 10
+    with pytest.raises(OSError, match="disk trouble"):
+        sync_trace(cfg, TRACE, now_ms=now)
+    assert [call[2] for call in exported] == ["conv-1"]
+    state = read_state(cfg.root, TRACE)
+    assert (state.written_turn_ids, state.closed) == ([TURN_ID], False)
+
+    assert sync_trace(cfg, TRACE, now_ms=now + 1) > 0
+    assert [call[2] for call in exported] == ["conv-1", "conv-2"]
+    state = read_state(cfg.root, TRACE)
+    assert (state.written_turn_ids, state.closed) == ([TURN_ID, "6" * 16], abandoned)
+
+
+def test_unrecorded_turn_is_still_exported_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exported: list[tuple[Any, ...]]
+) -> None:
+    cfg = _config(tmp_path, logfire=True)
+    append_spans(cfg.root, genai_trace(), received_ms=1)
+    _fail_once(monkeypatch, sync, "_record")
+    with pytest.raises(OSError):
+        sync_trace(cfg, TRACE, now_ms=10)
+    assert len(exported) == 1
+    assert sync_trace(cfg, TRACE, now_ms=20) == 0
+    assert len(exported) == 1
+    assert read_state(cfg.root, TRACE).written_turn_ids == [TURN_ID]
+
+
+def test_sweep_failure_is_logged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _config(tmp_path)
+    append_spans(cfg.root, genai_trace(), received_ms=1)
+    _fail_once(monkeypatch, spanlog, "sweep")
+    assert sync_due(cfg, now_ms=10) == 6
     assert "disk trouble" in usage_log_path(cfg.root).read_text("utf-8")
 
 

@@ -36,6 +36,9 @@ def sync_trace(
 
     A turn is exported when it is first written, however long ago it ended: it
     may have waited for the spans above it. ``export="all"`` does the same.
+
+    A session that cannot be stored does not hold up the trace's others. The first
+    error is raised once those are stored and exported.
     """
     now = snapshot.now_ms() if now_ms is None else now_ms
     # The trace is locked only to read it here and to record the outcome below.
@@ -45,34 +48,55 @@ def sync_trace(
         state = spanlog.read_state(config.root, trace_id)
         if state.closed:
             return 0
-        spans = spanlog.read_spans(config.root, trace_id)
+        entries, newest_ms = spanlog.log_extent(config.root, trace_id)
+        quiet_ms = now - max(state.last_received_ms, newest_ms)
+        if entries and state.abandoned_entries is None and quiet_ms >= ABANDONED_AFTER_MS:
+            # Saved before anything is stored. If this pass is cut short, the next
+            # must write the same turns, even if the missing turn span has come.
+            state.abandoned_entries = entries
+            spanlog.write_state(config.root, trace_id, state)
+        abandoned = state.abandoned_entries is not None
+        spans = spanlog.read_spans(config.root, trace_id, entries=state.abandoned_entries)
     if not spans:
         return 0
 
-    quiet_ms = now - state.last_received_ms
-    abandoned = quiet_ms >= ABANDONED_AFTER_MS
-    drafts = drafts_from_trace(spans, abandoned=abandoned, settled=quiet_ms >= _SETTLED_AFTER_MS)
     already_written = set(state.written_turn_ids)
     added = 0
+    stored_ids: list[str] = []
     first_written: list[tuple[SessionDraft, snapshot.Turn]] = []
-    for draft in drafts:
-        count, ended = _store(config, draft)
+    failure: Exception | None = None
+    for draft in drafts_from_trace(
+        spans, abandoned=abandoned, settled=quiet_ms >= _SETTLED_AFTER_MS
+    ):
+        try:
+            count, ended = _store(config, draft)
+        except Exception as exc:
+            failure = failure or exc
+            continue
         added += count
+        stored_ids.extend(turn.id for turn in draft.session.turns)
         first_written.extend((draft, turn) for turn in ended if turn.id not in already_written)
 
-    turn_ids = [turn.id for draft in drafts for turn in draft.session.turns]
-    if added or abandoned or not already_written.issuperset(turn_ids):
-        _record(config, trace_id, turn_ids, added=added, now=now, close=abandoned)
+    close = abandoned and failure is None
+    if added or close or not already_written.issuperset(stored_ids):
+        try:
+            _record(config, trace_id, stored_ids, added=added, now=now, close=close)
+        except Exception as exc:
+            failure = failure or exc
+    # The store reports a turn as ended only once, so it is exported now or never.
     if export != "none":
         for draft, turn in first_written:
             _export(config, draft, turn)
+    if failure is not None:
+        raise failure
     return added
 
 
 def sync_due(config: Config, *, now_ms: int | None = None, export: ExportMode = "recent") -> int:
     """Sync every trace that may have something new, then delete expired logs.
 
-    Returns events added. A trace that fails is reported and tried again next time.
+    Returns events added, leaving out traces that failed. Those are reported and
+    tried again next time.
     """
     now = snapshot.now_ms() if now_ms is None else now_ms
     added = 0
@@ -86,7 +110,10 @@ def sync_due(config: Config, *, now_ms: int | None = None, export: ExportMode = 
                 error=exc,
                 source_path=trace_id,
             )
-    spanlog.sweep(config.root, now_ms=now)
+    try:
+        spanlog.sweep(config.root, now_ms=now)
+    except Exception as exc:
+        log_capture_error(thirdeye_home=config.root, phase="otlp_sweep", error=exc)
     return added
 
 
