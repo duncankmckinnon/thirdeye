@@ -111,6 +111,11 @@ def _turn_events(turn: Turn) -> list[_Event]:
                 at = tool.end_ms or tool.start_ms
                 data = {**tool_data(tool), **tool.extra}
                 events.append(("tool_result", f"tool:{tool.id}", at, data, tool.nested))
+    if turn.status is not None:
+        events.extend(
+            (extra.type, f"extra:{extra.id}", extra.ts_ms, extra.data, None)
+            for extra in turn.extras
+        )
     # Stable, so a step stays ahead of its own tools when their times tie.
     events.sort(key=lambda event: event[2])
     if turn.status is not None:
@@ -159,6 +164,18 @@ def _note_event(note: Note) -> _Event:
     return note.type, f"note:{note.id}", note.ts_ms, note.data, note.call
 
 
+def _merge_list_meta(current: dict[str, Any], extra: dict[str, Any]) -> None:
+    """Add the new items of each list in ``extra`` to the same list in ``current``."""
+    for key, value in extra.items():
+        if not isinstance(value, list) or not isinstance(current.get(key, []), list):
+            continue
+        merged: list[Any] = []
+        for item in [*current.get(key, []), *value]:
+            if item not in merged:
+                merged.append(item)
+        current[key] = merged
+
+
 def store_session(
     config: Config, platform: str, session: Session, *, extra: dict[str, Any]
 ) -> tuple[int, list[Turn]]:
@@ -181,6 +198,9 @@ def store_session(
     try:
         if is_new:
             writer._meta.started_at = iso_ms(session.created_ms)
+        else:
+            # `open_session` ignores `extra` for a session that already exists.
+            _merge_list_meta(writer._meta.extra, extra)
         if session.title:
             writer._meta.extra["title"] = session.title
         for turn, (event_type, source_id, at_ms, data, call) in pending:

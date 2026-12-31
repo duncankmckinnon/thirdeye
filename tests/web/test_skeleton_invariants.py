@@ -276,17 +276,20 @@ def test_serve_and_ui_forward_the_same_options(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# Dependency isolation: starlette/uvicorn/jinja2 ONLY in web/ and commands/ui.py
+# Dependency isolation: starlette/uvicorn/jinja2 ONLY in web/, commands/ui.py
+# and the OTLP receiver app and service
 # --------------------------------------------------------------------------- #
 
 
 def test_no_starlette_import_outside_web_layer():
-    """Only the web layer and UI command may import web dependencies."""
+    """Only the web layer, UI command and OTLP receiver may import web dependencies."""
     src = Path(__file__).resolve().parents[2] / "src" / "thirdeye"
     forbidden = ("starlette", "uvicorn", "jinja2")
     allowed_prefixes = (
         src / "web",
         src / "commands" / "ui.py",
+        src / "platforms" / "otlp" / "app.py",
+        src / "platforms" / "otlp" / "service.py",
     )
 
     offenders: list[tuple[Path, str]] = []
@@ -301,7 +304,8 @@ def test_no_starlette_import_outside_web_layer():
 
     assert not offenders, (
         "These files import a UI-only dependency outside the allowed surface "
-        f"(src/thirdeye/web/ and src/thirdeye/commands/ui.py): {offenders}"
+        f"(src/thirdeye/web/, src/thirdeye/commands/ui.py, "
+        f"src/thirdeye/platforms/otlp/app.py and service.py): {offenders}"
     )
 
 
