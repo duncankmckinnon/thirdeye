@@ -11,7 +11,7 @@ from starlette.routing import Route
 
 from thirdeye.config import Config
 from thirdeye.paths import session_dir
-from thirdeye.platforms.otlp.translate import BUILTIN_PLATFORMS
+from thirdeye.platforms.otlp.constants import BUILTIN_PLATFORMS
 from thirdeye.timeparse import parse_when
 from thirdeye.usage.aggregate import aggregate_by_day
 from thirdeye.usage.read import iter_calls

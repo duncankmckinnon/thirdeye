@@ -8,8 +8,10 @@ from typing import Any
 
 import pytest
 
+from thirdeye.commands.add import PLATFORMS
 from thirdeye.config import Config
 from thirdeye.paths import session_dir
+from thirdeye.platforms.otlp.constants import BUILTIN_PLATFORMS
 from thirdeye.platforms.otlp.decode import ReceivedSpan
 from thirdeye.platforms.otlp.translate import drafts_from_trace, platform_name, safe_session_id
 from thirdeye.platforms.snapshot_store import store_session
@@ -52,6 +54,10 @@ def _operation(
         },
         error=error,
     )
+
+
+def test_builtin_platforms_are_the_installable_ones() -> None:
+    assert set(PLATFORMS) == BUILTIN_PLATFORMS
 
 
 def _usage(input_tokens: int, output_tokens: int) -> dict[str, int]:

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+# The agents thirdeye has an adapter for. Received sessions never use their names.
+BUILTIN_PLATFORMS = frozenset(
+    {"claude", "codex", "cursor", "copilot", "antigravity", "grok", "opencode", "pi"}
+)
 PLATFORM_FALLBACK = "otlp"
 DEFAULT_PORT = 4318
 MAX_BODY_BYTES = 16 * 1024 * 1024

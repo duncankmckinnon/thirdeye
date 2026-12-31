@@ -18,12 +18,8 @@ from thirdeye.codec import encode_event
 from thirdeye.platforms.snapshot import ExtraEvent, ModelCall, Prompt, Session, ToolCall, Turn
 from thirdeye.tracing.model import UsageDict
 
-from .constants import PLATFORM_FALLBACK
+from .constants import BUILTIN_PLATFORMS, PLATFORM_FALLBACK
 from .decode import ReceivedSpan
-
-BUILTIN_PLATFORMS = frozenset(
-    {"claude", "codex", "cursor", "copilot", "antigravity", "grok", "opencode", "pi"}
-)
 
 _MAX_PLATFORM_LENGTH = 40
 _SAFE_SESSION_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
