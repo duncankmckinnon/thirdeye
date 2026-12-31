@@ -245,7 +245,8 @@ def test_run_saves_the_port_and_serves(tmp_path, calls, monkeypatch):
     assert result.exit_code == 0, result.output
     assert calls.made == [("check", 4400), ("run", 4400)]
     assert Config.load(tmp_path).receiver.port == 4400
-    assert ENV_WARNING in result.output
+    # This process has the variables, so it does export there.
+    assert "Not exported" not in result.output
 
 
 def test_run_as_a_service_does_not_write_the_config(tmp_path, calls):

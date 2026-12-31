@@ -80,7 +80,6 @@ def run_cmd(port: int | None, as_service: bool) -> None:
             _check_port(port)
             if not as_service:
                 _save_port(config, port)
-            _warn_env_only(config)
             service.run_receiver(config, port=port)
     except LockTimeout:
         raise click.ClickException(
