@@ -92,6 +92,16 @@ class Prompt:
 
 
 @dataclass
+class ExtraEvent:
+    """Something that happened in a turn and is neither a model call nor a tool."""
+
+    id: str
+    type: str
+    ts_ms: int
+    data: dict[str, Any]
+
+
+@dataclass
 class Turn:
     """Everything between one prompt and the harness going idle."""
 
@@ -103,6 +113,8 @@ class Turn:
     status: TurnStatus | None = None
     end_ms: int | None = None
     error: str | None = None
+    # Stored once the turn has a status; not exported.
+    extras: list[ExtraEvent] = field(default_factory=list)
 
     @property
     def last_activity_ms(self) -> int:
