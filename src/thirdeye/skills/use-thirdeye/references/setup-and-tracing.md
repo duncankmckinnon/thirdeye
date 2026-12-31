@@ -215,6 +215,25 @@ thirdeye cloud status              # Cloud hooks, credentials, watchers & sync s
 
 `<sid>` accepts any unique prefix — usually 4-8 characters is enough.
 
+## SDK agents (OpenTelemetry)
+
+Agents built with an SDK that emits OpenTelemetry GenAI spans need no hooks.
+Start the local receiver and set
+`OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` and
+`OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` where the agent runs.
+
+```bash
+thirdeye receiver start    # background service
+thirdeye receiver status   # address, spans received, agent variables
+thirdeye receiver stop
+```
+
+Sessions appear under a platform named after the agent's `service.name` (with
+`-otlp` added if it matches a built-in agent; `otlp` if unset). A turn appears
+when it ends and is exported to the destinations saved in `config.yaml`. An
+agent that is also hook-captured is counted twice. The receiver accepts traces
+from this machine only.
+
 ## Exporting to an OpenTelemetry backend
 
 `thirdeye otel` sends newly completed turns to any OTLP/HTTP (protobuf) endpoint,
@@ -222,7 +241,7 @@ with or without Logfire. gRPC is not supported. `thirdeye setup` walks a user
 through the same options interactively.
 
 ```bash
-thirdeye otel enable --endpoint http://localhost:4318
+thirdeye otel enable --endpoint https://otel.example.com
 thirdeye otel enable --header x-api-key          # prompts for the value, hidden
 thirdeye otel enable --platform claude --platform codex   # only these; `all` resets
 thirdeye otel enable --content metadata          # no prompts, replies, or tool data

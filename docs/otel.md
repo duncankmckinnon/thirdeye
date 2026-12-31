@@ -13,7 +13,7 @@ attributes, then sends a test span before saving. Without a terminal it reads
 answers from standard input, but these commands suit scripts better:
 
 ```bash
-thirdeye otel enable --endpoint http://localhost:4318   # turn it on
+thirdeye otel enable --endpoint https://otel.example.com   # turn it on
 thirdeye otel test                                      # check the endpoint accepts spans
 thirdeye otel status                                    # settings and last failure
 thirdeye otel disable                                   # turn it off, keep the settings
@@ -51,10 +51,11 @@ never sent to another.
 ## Several endpoints
 
 Give each extra endpoint a name. Each has its own headers, agents, content level
-and attributes. For example, full content locally and metadata only for a team:
+and attributes. For example, full content to your own backend and metadata only
+for a team:
 
 ```bash
-thirdeye otel enable --endpoint http://localhost:4318
+thirdeye otel enable --endpoint https://otel.example.com
 thirdeye otel enable --name team --endpoint https://collector.example \
   --header x-api-key --content metadata --platform claude
 ```
@@ -98,6 +99,97 @@ span per turn, a `chat` span per model call, and a `tool:` span per tool call,
 using the OpenTelemetry GenAI attribute names. Cost is in `operation.cost`. How
 much a backend makes of those attributes varies.
 
+## Receiving traces from SDK agents
+
+thirdeye can also receive traces. An agent built with an SDK that emits
+OpenTelemetry [GenAI spans](https://opentelemetry.io/docs/specs/semconv/gen-ai/)
+becomes an ordinary session, with its prompts, model calls, tool calls, token
+usage and replies.
+
+Start the receiver:
+
+```bash
+thirdeye receiver start    # run it as a background service
+thirdeye receiver status   # address, spans received, and the variables below
+thirdeye receiver stop     # stop and remove the service
+```
+
+`thirdeye receiver run` runs it in the foreground instead. It listens on port
+4318; `--port N` on `start` or `run` picks another, which is remembered.
+
+Set two variables where the agent runs:
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+```
+
+### Antigravity SDK
+
+The [Antigravity SDK](https://antigravity.google/docs/sdk/observability/) traces
+through its `otel` extra. Install it with the OTLP/HTTP exporter:
+
+```bash
+pip install "google-antigravity[otel]" opentelemetry-exporter-otlp-proto-http
+```
+
+```python
+import asyncio
+
+from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+from google.antigravity import Agent, LocalAgentConfig  # your agent
+from google.antigravity.utils import otel
+
+# Tracing: the exporter reads OTEL_EXPORTER_OTLP_ENDPOINT.
+provider = TracerProvider()
+provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+trace.set_tracer_provider(provider)
+
+
+async def main():
+    # Your agent's config, plus the tracing hooks.
+    config = LocalAgentConfig(hooks=otel.get_otel_hooks(agent_name="ReleaseBot"))
+    async with Agent(config) as agent:
+        ...  # your agent code
+
+
+asyncio.run(main())
+provider.shutdown()  # send the remaining spans
+```
+
+### Where sessions appear
+
+Received sessions are in `thirdeye list`, the web UI, search, evals and
+`thirdeye usage`. They are filed under a platform named after the agent's
+`service.name`, which you can set with `OTEL_SERVICE_NAME`:
+
+- The name is lower-cased, and characters other than letters, digits, `_` and
+  `-` become `-`. At most 40 characters are kept.
+- A name that matches a built-in agent gets an `-otlp` suffix: `claude` becomes
+  `claude-otlp`.
+- An empty or `unknown_service` name becomes `otlp`.
+
+The session id is the agent's `gen_ai.conversation.id` when it sends one,
+otherwise the trace id.
+
+A turn appears when it ends: when its `invoke_agent` span arrives with every
+span above it. An agent that runs inside a longer span, such as the Antigravity
+SDK's session span, appears when that span ends. A trace with no agent span
+appears as one turn after a minute of quiet.
+
+Each turn is exported once, when it is first written, to the destinations saved
+in `config.yaml`. An endpoint limited to certain agents needs the platform name
+in its `platforms` list in `config.yaml`.
+
+An agent that thirdeye also captures through hooks and that sends spans here is
+recorded twice, so its tokens are counted twice.
+
+The receiver accepts traces from this machine only.
+
 ## When nothing arrives
 
 1. `thirdeye otel test` reports the endpoint's own answer, such as `HTTP 401`.
@@ -106,3 +198,15 @@ much a backend makes of those attributes varies.
 
 Short outages are retried for a few seconds. After that the turn is dropped from
 the export, never from the local store.
+
+For traces sent to the [receiver](#receiving-traces-from-sdk-agents):
+
+1. `thirdeye receiver status` shows whether it is running and how many spans it
+   has received. Its service log is `~/.thirdeye/logs/receiver.log`.
+2. If port 4318 is taken, often by a local OpenTelemetry collector, start it
+   with `--port` and point the agent at that port.
+3. A turn inside a wrapping span that never ends appears after an hour of quiet.
+   So does a turn whose agent span never arrives, marked `interrupted`.
+4. Destinations set only in the shell environment are not used by the service.
+   `start` and `status` name them; save them with `thirdeye logfire enable` or
+   `thirdeye otel enable`.
