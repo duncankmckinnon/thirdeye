@@ -6,7 +6,7 @@
 
 **See everything your coding agents actually do.**
 
-One durable, local-first flight recorder for every AI coding agent on your machine and in the cloud — searchable from the terminal, inspectable in a local UI, gradable by agents, and streamed live to Pydantic Logfire or any OpenTelemetry backend.
+One durable, local-first flight recorder for every AI coding agent on your machine and in the cloud — searchable from the terminal, inspectable in a local UI, gradable by agents, and streamed live to any OpenTelemetry backend, Pydantic Logfire included.
 
 [![PyPI](https://img.shields.io/pypi/v/thrdi.svg)](https://pypi.org/project/thrdi/)
 [![Homebrew](https://img.shields.io/badge/homebrew-duncankmckinnon%2Ftap-orange)](https://github.com/duncankmckinnon/homebrew-tap)
@@ -15,7 +15,7 @@ One durable, local-first flight recorder for every AI coding agent on your machi
 [![Python](https://img.shields.io/pypi/pyversions/thrdi.svg)](https://pypi.org/project/thrdi/)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Supported Tools](#supported-tools--harnesses) · [Quickstart](#quickstart) · [Cloud Agents](#always-on-cloud-agents) · [Logfire](#live-observability-with-pydantic-logfire) · [CLI & Web UI](#explore-search-ui--evals) · [Agent Skills](#bundled-agent-skills) · [Docs](https://third3y3.com)
+[Supported Tools](#supported-tools--harnesses) · [Quickstart](#quickstart) · [Cloud Agents](#always-on-cloud-agents) · [OpenTelemetry In](#trace-any-agent-with-opentelemetry) · [OpenTelemetry Out](#live-export-with-opentelemetry) · [CLI & Web UI](#explore-search-ui--evals) · [Agent Skills](#bundled-agent-skills) · [Docs](https://third3y3.com)
 
 </div>
 
@@ -28,7 +28,7 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 - **Local-first & append-only:** Every prompt, response, reasoning step, tool call, subagent, token count, and cost lands in an immutable local store (`~/.thirdeye`) you own and query even offline.
 - **Zero-drag capture:** Passive hooks and a detached OpenTelemetry worker keep network I/O and export latency completely out of your agent's hot path.
 - **Local + Cloud parity:** Trace interactive terminal/desktop runs alongside autonomous remote Cloud Agents under one turn model and timeline.
-- **Built for humans _and_ agents:** Inspect sessions in the Web UI or Pydantic Logfire, debug regressions from the CLI, or let agents self-audit and run rubrics with bundled skills and `thirdeye eval`.
+- **Built for humans _and_ agents:** Inspect sessions in the Web UI or your OpenTelemetry backend, debug regressions from the CLI, or let agents self-audit and run rubrics with bundled skills and `thirdeye eval`.
 
 ---
 
@@ -46,6 +46,8 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 | **Pi** | CLI | `thirdeye add --pi` | Extension + session files |
 | **OpenTelemetry** | Any | `thirdeye receiver start` | OTLP traces |
 
+**Any other agent** that emits OpenTelemetry traces is captured by a local receiver, whatever provider or framework it is built on. See [Trace Any Agent with OpenTelemetry](#trace-any-agent-with-opentelemetry).
+
 **Cloud Agents** run on remote VMs, so they are captured differently: by a background watcher on your machine, by hooks inside the VM, or by both together. See [Always-On Cloud Agents](#always-on-cloud-agents).
 
 ---
@@ -59,14 +61,14 @@ flowchart LR
     SDK["<b>Any Agent</b><br/>OpenTelemetry"] --> STORE
     CLOUD["<b>Cloud Agents</b><br/>In-VM Hooks<br/>or Auto Watcher"] --> STORE
     STORE -. "completed<br/>turns" .-> WORKER{{"<b>Export Worker</b><br/>Routes by Agent"}}
-    WORKER -. "all agents" .-> LF["<b>Pydantic Logfire</b><br/>Traces · Tool Trees · Cost"]
     WORKER -. "all or chosen agents" .-> OTEL["<b>OpenTelemetry Endpoint</b><br/>e.g. Full Content"]
     WORKER -. "all or chosen agents" .-> OTEL2["<b>Another Endpoint</b><br/>e.g. Metadata Only"]
+    WORKER -. "all agents" .-> LF["<b>Pydantic Logfire</b><br/>Traces · Tool Trees · Cost"]
     STORE --> CLI["<b>CLI & Web UI</b><br/>list · search · usage · ui"]
     STORE --> EVAL["<b>Skills & Evals</b><br/>thirdeye eval · review"]
 ```
 
-Export is optional. Turn on Logfire, any number of [OpenTelemetry endpoints](docs/otel.md), or both. Each endpoint has its own agents and content level.
+Export is optional. Turn on any number of [OpenTelemetry endpoints](#live-export-with-opentelemetry), Pydantic Logfire, or both. Each endpoint has its own agents and content level.
 
 ---
 
@@ -103,7 +105,7 @@ thirdeye setup
 
 1. **Agent tracing** — picks the tools on your machine and registers passive hooks cleanly.
 2. **Bundled skills** — symlinks thirdeye's agent skills into the matching harness skill directories.
-3. **Live export** — sends traces to Pydantic Logfire, to any other OpenTelemetry endpoint, or to both.
+3. **Live export** — sends traces to any OpenTelemetry endpoint, to Pydantic Logfire, or to both.
 4. **Cloud Agents** — optionally enables the always-on background watcher for remote Cloud runs and Admin billing reconciliation.
 
 You can add or remove individual tools anytime with `thirdeye add --<platform>` and `thirdeye remove --<platform>`, or re-run `thirdeye setup` later.
@@ -146,24 +148,59 @@ Let an agent walk you through the setup with the `thirdeye-cloud-setup` skill.
 
 ---
 
-## Live Observability with Pydantic Logfire
+## Trace Any Agent with OpenTelemetry
 
-Connect [Pydantic Logfire](https://logfire.pydantic.dev) during `thirdeye setup` (or later via `thirdeye logfire enable`) to turn captured sessions into full OpenTelemetry GenAI traces:
+Agents without a thirdeye adapter come in through a local OTLP receiver. Anything that emits OpenTelemetry [GenAI spans](https://opentelemetry.io/docs/specs/semconv/gen-ai/) becomes an ordinary session, whatever provider, SDK, or framework it is built on.
 
-- **Complete execution trees:** Inspect root sessions, nested turns, model requests, tool invocations, errors, and spawned subagents side by side.
-- **Accurate token & cost accounting:** Normalizes cache-inclusive token math and attributes model pricing (including provider billing data and Antigravity reasoning effort).
-- **Non-blocking by default:** Local hooks hand export off to a detached background worker; inside ephemeral Cloud VMs, set `THIRDEYE_OTEL_SYNC=1` to flush spans before teardown.
+Start the receiver:
 
-### Any OpenTelemetry backend
+```bash
+thirdeye receiver start     # run it as a background service
+thirdeye receiver status    # address and spans received
+```
 
-Send the same traces to an OpenTelemetry Collector or any backend that accepts OTLP over HTTP, with or without Logfire. `thirdeye setup` walks you through it, or use the commands:
+Then point the agent's OTLP exporter at it:
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+export OTEL_SERVICE_NAME=release-bot    # the name its sessions are filed under
+```
+
+- **Sessions like any other:** Received agents show up in `thirdeye list`, search, the Web UI, `thirdeye usage`, and evals, next to your hook-captured agents.
+- **Reads the GenAI conventions:** `invoke_agent` spans become turns, model spans become model calls with their messages and token usage, and `execute_tool` spans become tool calls. A session carries whatever the spans carry.
+- **Exported onward:** Received turns go to the same export destinations as every other agent.
+
+The receiver listens on this machine only. See the [OpenTelemetry guide](docs/otel.md#receiving-opentelemetry-traces).
+
+---
+
+## Live Export with OpenTelemetry
+
+thirdeye turns captured sessions into full OpenTelemetry GenAI traces and sends them to any backend that accepts OTLP over HTTP: an OpenTelemetry Collector, an observability vendor, or several at once. `thirdeye setup` walks you through it, or use the commands:
 
 ```bash
 thirdeye otel enable --endpoint https://otel.example.com
 thirdeye otel test
 ```
 
-Choose which agents to export, add headers and resource attributes, or send only metadata (models, tokens, cost, timing) without prompts or tool data. Add more endpoints with `--name`, each with its own settings. See the [OpenTelemetry guide](docs/otel.md).
+- **Complete execution trees:** Inspect root sessions, nested turns, model requests, tool invocations, errors, and spawned subagents side by side.
+- **Accurate token & cost accounting:** Normalizes cache-inclusive token math and attributes model pricing (including provider billing data and Antigravity reasoning effort).
+- **Per-endpoint control:** Choose which agents each endpoint receives, add headers and resource attributes, or send only metadata (models, tokens, cost, timing) without prompts or tool data. Add more endpoints with `--name`.
+- **Non-blocking by default:** Local hooks hand export off to a detached background worker; inside ephemeral Cloud VMs, set `THIRDEYE_OTEL_SYNC=1` to flush spans before teardown.
+
+See the [OpenTelemetry guide](docs/otel.md).
+
+### Pydantic Logfire
+
+[Pydantic Logfire](https://logfire.pydantic.dev) has its own integration, alongside any other endpoints or on its own. thirdeye signs in and saves a write token for you, so there is no endpoint or header to configure:
+
+```bash
+thirdeye logfire enable
+thirdeye logfire status
+```
+
+The bundled `thirdeye-logfire` skill lets an agent configure, verify, and troubleshoot the export.
 
 ---
 

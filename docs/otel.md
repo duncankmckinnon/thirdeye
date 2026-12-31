@@ -3,7 +3,7 @@
 `thirdeye otel` sends captured sessions to any endpoint that accepts
 **OTLP over HTTP with protobuf**: an OpenTelemetry Collector, or an
 observability backend that takes OTLP directly. It works alongside
-[Logfire](../README.md#live-observability-with-pydantic-logfire) or on its own, and is off by default.
+[Logfire](../README.md#pydantic-logfire) or on its own, and is off by default.
 gRPC endpoints (usually port 4317) are not supported; use the HTTP one (usually
 4318).
 
