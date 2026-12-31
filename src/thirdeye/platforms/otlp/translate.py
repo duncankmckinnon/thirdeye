@@ -27,6 +27,8 @@ BUILTIN_PLATFORMS = frozenset(
 
 _MAX_PLATFORM_LENGTH = 40
 _SAFE_SESSION_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
+# Device names on Windows, where no directory can have one, even with an extension.
+_RESERVED_NAME = re.compile(r"(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?", re.IGNORECASE)
 
 _AGENT = "invoke_agent"
 _TOOL = "execute_tool"
@@ -56,7 +58,7 @@ def platform_name(service_name: str | None) -> str:
     if name == "unknown_service" or name.startswith("unknown_service:"):
         return PLATFORM_FALLBACK  # what an SDK sends when no name was set
     name = re.sub(r"[^a-z0-9_-]+", "-", name).strip("-")[:_MAX_PLATFORM_LENGTH].strip("-")
-    if name in BUILTIN_PLATFORMS:
+    if name in BUILTIN_PLATFORMS or _RESERVED_NAME.fullmatch(name):
         return f"{name}-otlp"
     return name or PLATFORM_FALLBACK
 
@@ -65,22 +67,32 @@ def safe_session_id(conversation_id: str | None, trace_id: str) -> str:
     """A session id that can name a directory."""
     if not conversation_id:
         return trace_id
-    if _SAFE_SESSION_ID.fullmatch(conversation_id) and conversation_id not in (".", ".."):
+    if (
+        _SAFE_SESSION_ID.fullmatch(conversation_id)
+        and not conversation_id.endswith(".")  # also "." and ".."; Windows drops a final dot
+        and not _RESERVED_NAME.fullmatch(conversation_id)
+    ):
         return conversation_id
     return hashlib.sha256(conversation_id.encode()).hexdigest()[:32]
 
 
-def drafts_from_trace(spans: list[ReceivedSpan], *, abandoned: bool = False) -> list[SessionDraft]:
+def drafts_from_trace(
+    spans: list[ReceivedSpan], *, abandoned: bool = False, settled: bool = True
+) -> list[SessionDraft]:
     """The trace's complete turns, grouped into the sessions they belong to.
 
     Children are sent before their parents, so an agent span waits until every
     span above it has arrived: one of them may be the agent it is nested in.
     ``abandoned`` says nothing more is coming. Waiting agent spans are then turns
     after all, and spans whose turn span never arrived form an interrupted turn.
+
+    ``settled`` says the trace has been quiet for a while. Only a trace without an
+    agent span needs it: its root span can end, and arrive, before an agent it
+    started, and would then be taken for the turn.
     """
     if not spans:
         return []
-    trace = _Trace(spans, abandoned=abandoned)
+    trace = _Trace(spans, abandoned=abandoned, settled=settled)
     drafts: dict[tuple[str, str], SessionDraft] = {}
     for turn_span, members in trace.turns():
         turn = _finished_turn(trace, turn_span, members)
@@ -96,7 +108,7 @@ def drafts_from_trace(spans: list[ReceivedSpan], *, abandoned: bool = False) -> 
 class _Trace:
     """The arrived spans of one trace, oldest first, and how they nest."""
 
-    def __init__(self, spans: list[ReceivedSpan], *, abandoned: bool) -> None:
+    def __init__(self, spans: list[ReceivedSpan], *, abandoned: bool, settled: bool) -> None:
         self.spans = sorted(
             {span.span_id: span for span in spans}.values(),
             key=lambda span: (span.start_ms, span.span_id),
@@ -107,7 +119,7 @@ class _Trace:
         for span in self.spans:
             if _kind(span) in (_AGENT, _MODEL) and _usage(span):
                 self._usage_beneath.update(above.span_id for above in self._ancestors(span))
-        self._turns = self._find_turns(abandoned)
+        self._turns = self._find_turns(abandoned, settled)
 
     def turns(self) -> list[tuple[ReceivedSpan, list[ReceivedSpan]]]:
         """Each turn span with every span in its turn, itself included."""
@@ -133,8 +145,12 @@ class _Trace:
     def enclosing_agent(self, span: ReceivedSpan) -> ReceivedSpan | None:
         return next((above for above in self._ancestors(span) if _kind(above) == _AGENT), None)
 
-    def _find_turns(self, abandoned: bool) -> list[tuple[ReceivedSpan, list[ReceivedSpan]]]:
+    def _find_turns(
+        self, abandoned: bool, settled: bool
+    ) -> list[tuple[ReceivedSpan, list[ReceivedSpan]]]:
         if not any(_kind(span) == _AGENT for span in self.spans):
+            if not abandoned and not (settled and all(map(self._reaches_root, self.spans))):
+                return []
             root = next((span for span in self.spans if span.parent_span_id is None), None)
             return [(root, self.spans)] if root is not None else []
         members: dict[str, list[ReceivedSpan]] = {}
@@ -258,11 +274,15 @@ def _fill_turn(
         call.agent = _nested_agent_name(trace, span, turn_span)
         model_calls.append(call)
 
-    own_call = _stand_in(trace, turn_span, model_spans) if turn_span is not None else None
+    own_call = _stand_in(trace, turn_span, model_calls) if turn_span is not None else None
     nested_calls: list[ModelCall] = []
     for span in members:
         if _kind(span) == _AGENT and span is not turn_span:
-            beneath = [each for each in model_spans if trace.enclosing_agent(each) is span]
+            beneath = [
+                call
+                for model_span, call in zip(model_spans, model_calls, strict=True)
+                if trace.enclosing_agent(model_span) is span
+            ]
             nested = _stand_in(trace, span, beneath)
             if nested is not None:
                 nested.agent = _text(span, "gen_ai.agent.name")
@@ -320,17 +340,20 @@ def _model_call(trace: _Trace, span: ReceivedSpan, call_id: str) -> ModelCall:
     )
 
 
-def _stand_in(
-    trace: _Trace, span: ReceivedSpan, model_spans: list[ReceivedSpan]
-) -> ModelCall | None:
-    """A call for the usage or answer that only the agent span itself reports."""
+def _stand_in(trace: _Trace, span: ReceivedSpan, calls: list[ModelCall]) -> ModelCall | None:
+    """A call for the usage or answer that only the agent span itself reports.
+
+    When the agent made model calls and none of them has text, its answer goes on
+    the last of those instead.
+    """
     if _kind(span) in (_MODEL, _TOOL):
         return None  # a root span that is a call in its own right
-    call = _model_call(trace, span, f"agent:{span.span_id}")
-    if model_spans:
-        # Its messages repeat those of its model calls.
-        call.text = call.reasoning = ""
-    return call if call.usage or call.text or call.reasoning else None
+    own = _model_call(trace, span, f"agent:{span.span_id}")
+    if calls:
+        if not any(call.text for call in calls):
+            calls[-1].text = own.text
+        own.text = own.reasoning = ""
+    return own if own.usage or own.text or own.reasoning else None
 
 
 def _holder_call(trace: _Trace, turn: Turn, turn_span: ReceivedSpan | None) -> ModelCall:
@@ -385,7 +408,9 @@ def _requester(
 
 def _tool_call(span: ReceivedSpan) -> ToolCall:
     return ToolCall(
-        id=_text(span, "gen_ai.tool.call.id") or span.span_id,
+        # Not the tool call id: some SDKs restart those in every trace, and the
+        # store skips an id the session already has.
+        id=span.span_id,
         name=_text(span, "gen_ai.tool.name") or span.name,
         status="error" if span.error else "completed",
         start_ms=span.start_ms,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import time
@@ -74,6 +75,9 @@ def _without_turn_span() -> list[ReceivedSpan]:
         ("unknown_service:python", "otlp"),
         ("x" * 60, "x" * 40),
         ("///", "otlp"),
+        ("CON", "con-otlp"),
+        ("lpt1", "lpt1-otlp"),
+        ("console", "console"),
     ],
 )
 def test_platform_name(name, expected):
@@ -95,6 +99,18 @@ def test_safe_session_id():
         assert got == safe_session_id(bad, "b" * 32)  # depends on the id, not the trace
 
 
+@pytest.mark.parametrize(
+    "name", ["con", "NUL", "Aux.log", "com1", "LPT9.a.b", "conv-1.", "conv-1 "]
+)
+def test_session_id_windows_cannot_use_as_a_directory(name):
+    assert re.fullmatch(r"[0-9a-f]{32}", safe_session_id(name, "t"))
+
+
+@pytest.mark.parametrize("name", ["console", "com0", "com10", "my.con", ".hidden"])
+def test_session_id_that_only_resembles_a_reserved_name(name):
+    assert safe_session_id(name, "t") == name
+
+
 # --- whole traces ---
 
 
@@ -114,7 +130,7 @@ def test_genai_trace_becomes_one_session():
     assert turn.prompts[0].source == "user"
     assert [c.model for c in turn.calls] == ["model-x", "model-x"]
     assert [c.id for c in turn.calls] == ["2" * 16, "5" * 16]
-    assert [t.id for t in turn.calls[0].tools] == ["call_1"] and turn.calls[1].tools == []
+    assert [t.id for t in turn.calls[0].tools] == ["3" * 16] and turn.calls[1].tools == []
     assert turn.calls[0].tools[0].input == {"cmd": "make"}
     assert turn.calls[0].tools[0].output == "built"
     assert turn.calls[0].usage == {"input_tokens": 10, "output_tokens": 5}
@@ -154,6 +170,22 @@ def test_genai_trace_is_stored_like_any_session(tmp_path):
     ]
     assert events[-1]["data"]["response"] == "fixed"
     assert events[-1]["data"]["status"] == "completed"
+
+
+def test_tool_call_id_reused_in_a_later_trace_is_stored_again(tmp_path):
+    config = Config(root=tmp_path / "store")
+    for trace, first in (("a" * 32, "1"), ("b" * 32, "3")):
+        second = str(int(first) + 1)
+        spans = [
+            _agent(first, attrs={"conversation.id": "c"}),
+            _tool(second, first, attrs={"tool.call.id": "call_1"}),
+        ]
+        spans = [dataclasses.replace(span, trace_id=trace) for span in spans]
+        [d] = drafts_from_trace(spans)
+        store_session(config, d.platform, d.session, extra={})
+    events = SessionReader(session_dir(config.root, d.platform, "c")).iter_events()
+    tools = [event["data"]["tool_use_id"] for event in events if event["t"] == "tool_result"]
+    assert tools == ["2" * 16, "4" * 16]
 
 
 def test_nothing_until_the_turn_span_arrives():
@@ -275,6 +307,17 @@ def test_usage_on_a_span_that_is_no_model_call_does_not_hide_the_agents():
     assert [e.data["name"] for e in turn.extras] == ["embeddings"]
 
 
+def test_agent_answer_is_kept_when_its_model_calls_have_no_text():
+    answer = {"output.messages": [text_message("assistant", "done")]}
+    spans = [
+        _agent("1", attrs=answer),
+        _chat("2", "1", at=(1_100, 2_000)),
+        _chat("3", "1", at=(3_000, 4_000)),
+    ]
+    [d] = drafts_from_trace(spans)
+    assert [(c.id[0], c.text) for c in d.session.turns[0].calls] == [("2", ""), ("3", "done")]
+
+
 # --- tools ---
 
 
@@ -380,6 +423,32 @@ def test_trace_without_genai_spans_is_one_turn_of_extras():
     assert drafts_from_trace(spans[1:]) == []
 
 
+def test_root_span_waits_for_the_agent_between_it_and_a_model_call():
+    root = make_span("POST", span="1" * 16)
+    chat = _chat("3", "2", at=(1_200, 1_300))
+    assert drafts_from_trace([root, chat]) == []
+    [d] = drafts_from_trace([root, chat, _agent("2", "1")])
+    assert [t.id for t in d.session.turns] == ["2" * 16]
+
+
+def test_trace_without_an_agent_waits_until_it_is_settled():
+    spans = [make_span("POST", span="1" * 16), _chat("2", "1")]
+    assert drafts_from_trace(spans, settled=False) == []
+    [d] = drafts_from_trace(spans)
+    assert [t.id for t in d.session.turns] == ["1" * 16]
+
+
+def test_agent_turn_does_not_wait_until_the_trace_is_settled():
+    assert drafts_from_trace(genai_trace(), settled=False) == drafts_from_trace(genai_trace())
+
+
+def test_abandoned_root_span_is_a_turn_despite_missing_spans():
+    spans = [make_span("POST", span="1" * 16), _chat("3", "2")]
+    [d] = drafts_from_trace(spans, abandoned=True, settled=False)
+    [turn] = d.session.turns
+    assert (turn.id, turn.status, len(turn.calls)) == ("1" * 16, "completed", 1)
+
+
 def test_lone_model_call_is_a_turn():
     attrs = {
         **_usage(3, 2),
@@ -472,7 +541,7 @@ def test_abandoned_trace_yields_interrupted_turn():
     assert turn.id == "abandoned:" + spans[0].trace_id and turn.status == "interrupted"
     assert (turn.start_ms, turn.end_ms) == (1_100, 8_000)
     assert (d.platform, d.session.id, d.conversation_id) == ("my-sdk-agent", TRACE, None)
-    assert [[t.id for t in c.tools] for c in turn.calls] == [["call_1"], []]
+    assert [[t.id for t in c.tools] for c in turn.calls] == [["3" * 16], []]
     assert [e.data["name"] for e in turn.extras] == ["GET /x"]
 
 
