@@ -99,11 +99,15 @@ def log_extent(root: Path, trace_id: str) -> tuple[int, int]:
 
 
 def read_state(root: Path, trace_id: str) -> TraceState:
-    """The trace's state, or a new one if there is none that can be read."""
+    """The trace's state, or a new one if there is none or its content is invalid.
+
+    Any other read error is raised: the file may be intact, and a new state
+    written over it would forget that the trace is closed.
+    """
     path = _trace_dir(root, trace_id) / _STATE_NAME
     try:
         saved = json.loads(fsops.read_text(path))
-    except (OSError, ValueError, RecursionError):
+    except (FileNotFoundError, ValueError, RecursionError):
         return TraceState()
     if not isinstance(saved, dict):
         return TraceState()

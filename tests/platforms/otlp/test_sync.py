@@ -183,6 +183,23 @@ def test_turn_span_after_close_writes_nothing(tmp_path: Path) -> None:
     assert not session_dir(cfg.root, AGENT, "conv-1").exists()
 
 
+def test_closed_trace_stays_closed_when_its_state_cannot_be_read_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _config(tmp_path)
+    append_spans(cfg.root, _children(), received_ms=0)
+    sync_due(cfg, now_ms=ABANDONED_AFTER_MS)
+    append_spans(cfg.root, _turn_span(), received_ms=ABANDONED_AFTER_MS + 1)
+    before = read_state(cfg.root, TRACE)
+
+    _fail_once(monkeypatch, spanlog.fsops, "read_text")
+    assert sync_due(cfg, now_ms=ABANDONED_AFTER_MS + 2) == 0
+    assert "disk trouble" in usage_log_path(cfg.root).read_text("utf-8")
+    assert read_state(cfg.root, TRACE) == before
+    assert sync_due(cfg, now_ms=ABANDONED_AFTER_MS + 3) == 0
+    assert not session_dir(cfg.root, AGENT, "conv-1").exists()
+
+
 def test_written_trace_is_closed_once_quiet_for_an_hour(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

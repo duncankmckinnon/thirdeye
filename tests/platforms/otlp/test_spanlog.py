@@ -104,6 +104,26 @@ def test_invalid_state_reads_as_new(tmp_path, content):
     assert read_state(tmp_path, trace) == TraceState(last_received_ms=9)
 
 
+def test_state_read_error_keeps_the_state_and_the_appended_span(tmp_path, monkeypatch):
+    trace = "a" * 32
+    append_spans(tmp_path, [make_span("a", span="1" * 16)], received_ms=5)
+    with trace_lock(tmp_path, trace):
+        write_state(tmp_path, trace, TraceState(5, ["t1"], 7, True, 1))
+
+    def fail(*_args, **_kwargs):
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("thirdeye._compat.fsops.read_text", fail)
+        with pytest.raises(PermissionError):
+            append_spans(tmp_path, [make_span("b", span="2" * 16)], received_ms=8)
+    assert log_extent(tmp_path, trace) == (2, 8)
+    assert read_state(tmp_path, trace) == TraceState(5, ["t1"], 7, True, 1)
+    append_spans(tmp_path, [make_span("b", span="2" * 16)], received_ms=9)
+    assert read_state(tmp_path, trace) == TraceState(9, ["t1"], 7, True, 1)
+    assert [s.name for s in read_spans(tmp_path, trace)] == ["a", "b"]
+
+
 def test_spans_are_split_by_trace(tmp_path):
     touched = append_spans(
         tmp_path,
