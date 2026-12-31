@@ -676,6 +676,19 @@ def test_tool_payload_the_store_cannot_hold_stays_text(tmp_path, payload):
     assert store_session(Config(root=tmp_path), d.platform, d.session, extra={})[0] == 4
 
 
+def test_tool_payload_nesting_limit_is_fixed():
+    def output(depth):
+        payload = "[" * depth + "]" * depth
+        [d] = drafts_from_trace([_agent("1"), _tool("2", "1", attrs={"tool.call.result": payload})])
+        return d.session.turns[0].calls[0].tools[0].output
+
+    assert output(64) == json.loads("[" * 64 + "]" * 64)
+    assert output(65) == "[" * 65 + "]" * 65
+    nested = json.dumps({"a": [{"b": {"c": [1, 2]}}]})
+    [d] = drafts_from_trace([_agent("1"), _tool("2", "1", attrs={"tool.call.result": nested})])
+    assert d.session.turns[0].calls[0].tools[0].output == {"a": [{"b": {"c": [1, 2]}}]}
+
+
 def test_text_with_a_lone_surrogate_can_be_stored(tmp_path):
     messages = '[{"role": "user", "parts": [{"type": "text", "content": "hi \\ud800"}]}]'
     [d] = drafts_from_trace([_agent("1", attrs={"input.messages": messages})])

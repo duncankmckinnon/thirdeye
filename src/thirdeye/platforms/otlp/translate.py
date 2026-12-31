@@ -30,6 +30,7 @@ _AGENT = "invoke_agent"
 _TOOL = "execute_tool"
 _MODEL = "chat"
 _MODEL_OPERATIONS = frozenset({"chat", "text_completion", "generate_content"})
+_MAX_PAYLOAD_DEPTH = 64
 
 _USAGE_KEYS = {
     "gen_ai.usage.input_tokens": "input_tokens",
@@ -480,10 +481,29 @@ def _decoded(value: Any) -> Any:
         return value
 
 
+def _deeper_than(value: Any, limit: int) -> bool:
+    """Whether ``value`` nests lists and dicts more than ``limit`` levels.
+
+    How deep a structure can be written or read back depends on the Python
+    build and the stack at that moment, so the cut-off is fixed here instead.
+    """
+    level: list[Any] = [value]
+    for _ in range(limit):
+        level = [
+            child
+            for item in level
+            if isinstance(item, (list, dict))
+            for child in (item.values() if isinstance(item, dict) else item)
+        ]
+        if not level:
+            return False
+    return any(isinstance(item, (list, dict)) for item in level)
+
+
 def _payload(value: Any) -> Any:
     """Tool input or output, left as text when its parsed form cannot be stored."""
     decoded = _decoded(value)
-    if decoded is value:
+    if decoded is value or _deeper_than(decoded, _MAX_PAYLOAD_DEPTH):
         return value
     try:
         json.dumps(decoded, allow_nan=False)
