@@ -277,6 +277,26 @@ def _read_config_yaml(config_file: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+class UnreadableConfig(Exception):
+    """config.yaml exists but its settings cannot be read, so rewriting it would lose them."""
+
+
+def _read_config_yaml_for_update(config_file: Path) -> dict[str, Any]:
+    """Like :func:`_read_config_yaml`, raising instead of reading a broken file as empty."""
+    if not config_file.exists():
+        return {}
+    try:
+        with open(config_file, encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        raise UnreadableConfig(str(config_file)) from exc
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise UnreadableConfig(str(config_file))
+    return data
+
+
 def _has_secrets(data: dict[str, Any]) -> bool:
     for section_key, secret_keys in (
         ("logfire", ("token", "api_key")),
@@ -459,10 +479,15 @@ class Config:
         return ReceiverSettings.from_dict(raw.get("receiver"))
 
     def write_receiver_settings(self, settings: ReceiverSettings) -> Config:
-        """Persist ``settings`` under ``receiver:`` in config.yaml, preserving other keys."""
-        data = _read_config_yaml(self.config_file)
-        data["receiver"] = settings.to_dict()
-        _write_config_yaml(self.config_file, data)
+        """Persist ``settings`` under ``receiver:`` in config.yaml, preserving other keys.
+
+        Nothing is written when they are saved already. Raises
+        :class:`UnreadableConfig` rather than replace a file that cannot be read.
+        """
+        data = _read_config_yaml_for_update(self.config_file)
+        if ReceiverSettings.from_dict(data.get("receiver")) != settings:
+            data["receiver"] = settings.to_dict()
+            _write_config_yaml(self.config_file, data)
         return replace(self, receiver=settings)
 
     def persisted_cursor_settings(self) -> CursorSettings:

@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import subprocess
+import time
 
 import click
 
 from thirdeye._compat.locking import LockTimeout
-from thirdeye._compat.service import ServiceError
-from thirdeye.config import Config, ReceiverSettings
+from thirdeye._compat.service import ServiceError, ServiceStatus
+from thirdeye.config import Config, ReceiverSettings, UnreadableConfig
 from thirdeye.platforms.otlp import service
 
 _SERVICE_ERRORS = (ServiceError, ValueError, OSError, subprocess.SubprocessError)
+
+# A service process told to stop may take a moment to exit.
+_STOP_WAIT_S = 5.0
+_STOP_POLL_S = 0.2
 
 _port_option = click.option(
     "--port",
@@ -31,7 +36,15 @@ def _check_port(port: int) -> None:
 
 
 def _save_port(config: Config, port: int) -> None:
-    config.write_receiver_settings(ReceiverSettings(port=port))
+    try:
+        config.write_receiver_settings(ReceiverSettings(port=port))
+    except UnreadableConfig:
+        click.echo("Could not save the port: config.yaml is not readable.")
+
+
+def _runs_in_terminal(status: ServiceStatus) -> bool:
+    """A receiver is running that no installed service accounts for."""
+    return status.running and not status.installed
 
 
 def _warn_env_only(config: Config) -> None:
@@ -71,8 +84,11 @@ def run_cmd(port: int | None, as_service: bool) -> None:
             service.run_receiver(config, port=port)
     except LockTimeout:
         raise click.ClickException(
-            "The receiver is already running. Stop it with: thirdeye receiver stop"
+            "The receiver is already running. Stop it with: thirdeye receiver stop "
+            "(or Ctrl-C if it runs in a terminal)."
         ) from None
+    except OSError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @receiver_group.command(name="start", help="Run the receiver as a background service.")
@@ -82,6 +98,12 @@ def start_cmd(port: int | None) -> None:
     port = port or config.receiver.port
     try:
         current = service.receiver_service_status(config)
+        # A new service would exit at once on the lock the terminal one holds.
+        if _runs_in_terminal(current):
+            raise click.ClickException(
+                "The receiver is already running in a terminal. Stop it there with Ctrl-C, "
+                "then run: thirdeye receiver start"
+            )
         replacing = current.installed and current.running
         # A running service holds its own port, so only another port is checked.
         if not (replacing and port == config.receiver.port):
@@ -101,11 +123,20 @@ def start_cmd(port: int | None) -> None:
 
 @receiver_group.command(name="stop", help="Stop and remove the background service.")
 def stop_cmd() -> None:
+    config = Config.load()
     try:
-        service.uninstall_receiver_service(Config.load())
+        service.uninstall_receiver_service(config)
+        deadline = time.monotonic() + _STOP_WAIT_S
+        status = service.receiver_service_status(config)
+        while _runs_in_terminal(status) and time.monotonic() < deadline:
+            time.sleep(_STOP_POLL_S)
+            status = service.receiver_service_status(config)
     except _SERVICE_ERRORS as exc:
         raise click.ClickException(str(exc)) from exc
-    click.echo("receiver: service stopped and removed")
+    if _runs_in_terminal(status):
+        click.echo("A receiver is still running in a terminal. Stop it there with Ctrl-C.")
+    else:
+        click.echo("receiver: service stopped and removed")
 
 
 @receiver_group.command(name="status", help="Show whether the receiver is running.")

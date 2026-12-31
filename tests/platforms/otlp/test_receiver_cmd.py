@@ -15,8 +15,19 @@ ENV_WARNING = (
 )
 
 
-def _status(running: bool = False) -> ServiceStatus:
-    return ServiceStatus(backend="systemd", installed=running, running=running)
+BROKEN_YAML = "logfire:\n  token: keep-me\n  bad: [\n"
+
+
+def _status(running: bool = False, *, installed: bool | None = None) -> ServiceStatus:
+    installed = running if installed is None else installed
+    return ServiceStatus(backend="systemd", installed=installed, running=running)
+
+
+def _in_terminal(monkeypatch):
+    """A foreground `receiver run`: running, with no service installed."""
+    monkeypatch.setattr(
+        service, "receiver_service_status", lambda config: _status(True, installed=False)
+    )
 
 
 @pytest.fixture
@@ -119,10 +130,67 @@ def test_start_warns_about_env_only_destination(calls, monkeypatch):
     assert "secret-token" not in result.output
 
 
+def test_start_refuses_while_a_receiver_runs_in_a_terminal(tmp_path, calls, monkeypatch):
+    _in_terminal(monkeypatch)
+    result = _invoke("start", "--port", "4400")
+    assert result.exit_code == 1
+    assert (
+        "The receiver is already running in a terminal. Stop it there with Ctrl-C, "
+        "then run: thirdeye receiver start" in result.output
+    )
+    assert "started on" not in result.output
+    assert calls.made == []
+    assert not (tmp_path / "config.yaml").exists()
+
+
 def test_stop_uninstalls(calls):
     result = _invoke("stop")
     assert result.exit_code == 0, result.output
+    assert result.output == "receiver: service stopped and removed\n"
     assert calls.made == [("uninstall",)]
+
+
+def test_stop_says_when_a_receiver_still_runs_in_a_terminal(calls, monkeypatch):
+    _in_terminal(monkeypatch)
+    monkeypatch.setattr("thirdeye.commands.receiver._STOP_WAIT_S", 0.0)
+    result = _invoke("stop")
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        "A receiver is still running in a terminal. Stop it there with Ctrl-C.\n"
+    )
+
+
+def test_stop_waits_for_the_service_process_to_exit(calls, monkeypatch):
+    statuses = [_status(True, installed=False), _status()]
+    monkeypatch.setattr(service, "receiver_service_status", lambda config: statuses.pop(0))
+    result = _invoke("stop")
+    assert result.output == "receiver: service stopped and removed\n"
+    assert statuses == []
+
+
+@pytest.mark.parametrize("command", ["run", "start"])
+def test_unreadable_config_is_not_overwritten(tmp_path, calls, command):
+    (tmp_path / "config.yaml").write_text(BROKEN_YAML, encoding="utf-8")
+    result = _invoke(command, "--port", "4400")
+    assert result.exit_code == 0, result.output
+    assert "Could not save the port: config.yaml is not readable." in result.output
+    assert calls.made[-1] == ("run" if command == "run" else "install", 4400)
+    assert (tmp_path / "config.yaml").read_text(encoding="utf-8") == BROKEN_YAML
+
+
+@pytest.mark.parametrize("failing", ["acquire_receiver_instance_lock", "write"])
+def test_run_reports_an_os_error_on_one_line(calls, monkeypatch, failing):
+    def fail(*args):
+        raise PermissionError("permission denied")
+
+    if failing == "write":
+        monkeypatch.setattr(Config, "write_receiver_settings", fail)
+    else:
+        monkeypatch.setattr(service, failing, fail)
+    result = _invoke("run", "--port", "4400")
+    assert result.exit_code == 1
+    assert result.output == "Error: permission denied\n"
+    assert ("run", 4400) not in calls.made
 
 
 def test_status_running_prints_the_two_variables(tmp_path, calls):
@@ -199,7 +267,8 @@ def test_run_refuses_a_second_receiver(tmp_path, calls, flags):
         result = _invoke("run", *flags)
     assert result.exit_code == 1
     assert (
-        "The receiver is already running. Stop it with: thirdeye receiver stop" in result.output
+        "The receiver is already running. Stop it with: thirdeye receiver stop "
+        "(or Ctrl-C if it runs in a terminal)." in result.output
     )
     assert calls.made == []
 
