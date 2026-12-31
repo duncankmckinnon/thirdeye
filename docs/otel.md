@@ -103,8 +103,8 @@ much a backend makes of those attributes varies.
 
 thirdeye can also receive traces. An agent built with an SDK that emits
 OpenTelemetry [GenAI spans](https://opentelemetry.io/docs/specs/semconv/gen-ai/)
-becomes an ordinary session, with its prompts, model calls, tool calls, token
-usage and replies.
+becomes an ordinary session with whatever its spans carry: prompts, model calls,
+tool calls, token usage and replies.
 
 Start the receiver:
 
@@ -127,10 +127,20 @@ export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 ### Antigravity SDK
 
 The [Antigravity SDK](https://antigravity.google/docs/sdk/observability/) traces
-through its `otel` extra. Install it with the OTLP/HTTP exporter:
+through its `otel` extra. Its spans record turns, tool calls by name and errors.
+They do not carry prompts, replies, tool arguments or results, model names or
+token usage.
+
+Install it with the OTLP/HTTP exporter:
 
 ```bash
 pip install "google-antigravity[otel]" opentelemetry-exporter-otlp-proto-http
+```
+
+Name the service, which names the platform its sessions are filed under:
+
+```bash
+export OTEL_SERVICE_NAME=release-bot
 ```
 
 ```python
@@ -174,7 +184,8 @@ Received sessions are in `thirdeye list`, the web UI, search, evals and
 - An empty or `unknown_service` name becomes `otlp`.
 
 The session id is the agent's `gen_ai.conversation.id` when it sends one,
-otherwise the trace id.
+otherwise the trace id. A conversation id that cannot be used as a folder name is
+replaced by a short hash.
 
 A turn appears when it ends: when its `invoke_agent` span arrives with every
 span above it. An agent that runs inside a longer span, such as the Antigravity
