@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip as gzip_module
 import json
+import time
 from base64 import b64decode
 from typing import Any
 
@@ -105,3 +106,131 @@ def otlp_body(spans: list[ReceivedSpan], *, as_json: bool = False, gzip: bool = 
     else:
         body = request.SerializeToString()
     return gzip_module.compress(body) if gzip else body
+
+
+TRACE = "a" * 32
+
+
+def text_message(role: str, text: str) -> dict[str, Any]:
+    return {"role": role, "parts": [{"type": "text", "content": text}]}
+
+
+def genai_trace(*, now: bool = False) -> list[ReceivedSpan]:
+    """One turn following the GenAI conventions, with a model call per step.
+
+    ``now`` shifts the trace so that the turn ends at the current time.
+    """
+    shift = time.time_ns() // 1_000_000 - 9_000 if now else 0
+    turn = "1" * 16
+
+    def span(
+        name: str, span_id: str, start: int, end: int, attrs: dict[str, Any], parent: str | None
+    ) -> ReceivedSpan:
+        return make_span(
+            name,
+            trace=TRACE,
+            span=span_id,
+            parent=parent,
+            start_ms=start + shift,
+            end_ms=end + shift,
+            attrs=attrs,
+        )
+
+    def chat(
+        span_id: str, start: int, end: int, usage: tuple[int, int], part: dict[str, Any]
+    ) -> ReceivedSpan:
+        attrs = {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.provider.name": "acme",
+            "gen_ai.request.model": "model-x",
+            "gen_ai.usage.input_tokens": usage[0],
+            "gen_ai.usage.output_tokens": usage[1],
+            "gen_ai.output.messages": [{"role": "assistant", "parts": [part]}],
+            "gen_ai.response.finish_reasons": [
+                "tool_call" if part["type"] == "tool_call" else "stop"
+            ],
+        }
+        return span("chat model-x", span_id, start, end, attrs, turn)
+
+    return [
+        span(
+            "invoke_agent helper",
+            turn,
+            1_000,
+            9_000,
+            {
+                "gen_ai.operation.name": "invoke_agent",
+                "gen_ai.conversation.id": "conv-1",
+                "gen_ai.agent.name": "helper",
+                "gen_ai.request.model": "model-x",
+                "gen_ai.input.messages": [text_message("user", "fix the build #ci")],
+            },
+            None,
+        ),
+        chat(
+            "2" * 16,
+            1_100,
+            2_000,
+            (10, 5),
+            {"type": "tool_call", "id": "call_1", "name": "run", "arguments": {"cmd": "make"}},
+        ),
+        span(
+            "execute_tool run",
+            "3" * 16,
+            2_100,
+            3_000,
+            {
+                "gen_ai.operation.name": "execute_tool",
+                "gen_ai.tool.name": "run",
+                "gen_ai.tool.call.id": "call_1",
+                "gen_ai.tool.call.arguments": '{"cmd": "make"}',
+                "gen_ai.tool.call.result": "built",
+            },
+            turn,
+        ),
+        span("GET /x", "4" * 16, 3_100, 3_200, {"http.request.method": "GET"}, turn),
+        chat("5" * 16, 3_300, 8_000, (20, 5), {"type": "text", "content": "fixed"}),
+    ]
+
+
+def antigravity_trace() -> list[ReceivedSpan]:
+    """The Antigravity SDK's shape: usage on the agent span, no model-call spans."""
+    session, turn = "a1" * 8, "b1" * 8
+    tool = {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "read_file"}
+    return [
+        make_span("antigravity.session", trace=TRACE, span=session, start_ms=1_000, end_ms=9_000),
+        make_span(
+            "invoke_agent",
+            trace=TRACE,
+            span=turn,
+            parent=session,
+            start_ms=1_100,
+            end_ms=8_000,
+            attrs={
+                "gen_ai.operation.name": "invoke_agent",
+                "gen_ai.usage.input_tokens": 100,
+                "gen_ai.usage.output_tokens": 20,
+                "gen_ai.input.messages": [text_message("user", "read both")],
+                "gen_ai.output.messages": [text_message("assistant", "one was missing")],
+            },
+        ),
+        make_span(
+            "execute_tool read_file",
+            trace=TRACE,
+            span="c1" * 8,
+            parent=turn,
+            start_ms=2_000,
+            end_ms=3_000,
+            attrs=tool,
+        ),
+        make_span(
+            "execute_tool read_file",
+            trace=TRACE,
+            span="c2" * 8,
+            parent=turn,
+            start_ms=4_000,
+            end_ms=5_000,
+            attrs=tool,
+            error="no such file",
+        ),
+    ]
