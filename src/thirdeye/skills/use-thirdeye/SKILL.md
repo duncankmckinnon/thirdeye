@@ -1,6 +1,6 @@
 ---
 name: use-thirdeye
-description: Use when an agent needs to set up, verify, or remove thirdeye tracing hooks (Claude Code, Codex, Cursor local and Cloud Agents, Copilot, Antigravity, Grok Build CLI, OpenCode, Pi, or headless/remote VMs), receive OpenTelemetry traces from SDK agents, or inspect, search, or evaluate past agent sessions captured by the thirdeye CLI — including Cloud Agent REST/SSE sync and Admin usage capture, debugging tool calls, analyzing token usage, reviewing session efficiency, and running evaluations.
+description: Use when an agent needs to set up, verify, or remove thirdeye tracing hooks (Claude Code, Codex, Cursor local and Cloud Agents, Copilot, Antigravity, Grok Build CLI, OpenCode, Pi, or headless/remote VMs), receive OpenTelemetry traces from any agent, or inspect, search, or evaluate past agent sessions captured by the thirdeye CLI — including Cloud Agent REST/SSE sync and Admin usage capture, debugging tool calls, analyzing token usage, reviewing session efficiency, and running evaluations.
 ---
 
 ## Overview
@@ -75,7 +75,7 @@ thirdeye remove --opencode
 thirdeye remove --pi
 ```
 
-SDK agents that send OpenTelemetry traces need no hooks: run
+Any agent that sends OpenTelemetry traces needs no hooks: run
 `thirdeye receiver start | stop | status` and point the agent's
 `OTEL_EXPORTER_OTLP_ENDPOINT` at `http://127.0.0.1:4318` (protocol
 `http/protobuf`). Their sessions appear under their `service.name`, with `-otlp`

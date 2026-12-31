@@ -193,12 +193,12 @@ def genai_trace(*, now: bool = False) -> list[ReceivedSpan]:
     ]
 
 
-def antigravity_trace() -> list[ReceivedSpan]:
-    """The Antigravity SDK's shape: usage on the agent span, no model-call spans."""
+def wrapped_agent_trace() -> list[ReceivedSpan]:
+    """An agent inside a session span: usage on the agent span, no model-call spans."""
     session, turn = "a1" * 8, "b1" * 8
     tool = {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "read_file"}
     return [
-        make_span("antigravity.session", trace=TRACE, span=session, start_ms=1_000, end_ms=9_000),
+        make_span("agent.session", trace=TRACE, span=session, start_ms=1_000, end_ms=9_000),
         make_span(
             "invoke_agent",
             trace=TRACE,

@@ -20,7 +20,7 @@ from thirdeye.reader import SessionReader
 from thirdeye.tags import TagStore
 from thirdeye.usage.read import iter_calls
 
-from .conftest import TRACE, antigravity_trace, genai_trace, make_span, text_message
+from .conftest import TRACE, genai_trace, make_span, text_message, wrapped_agent_trace
 
 AGENT = "my-sdk-agent"
 TURN_ID = "1" * 16
@@ -138,7 +138,7 @@ def test_trace_without_an_agent_is_written_once_quiet(tmp_path: Path) -> None:
 
 def test_turn_waits_for_the_spans_above_it(tmp_path: Path) -> None:
     cfg = _config(tmp_path)
-    session_span, *rest = antigravity_trace()
+    session_span, *rest = wrapped_agent_trace()
     append_spans(cfg.root, rest, received_ms=1)
     assert sync_trace(cfg, TRACE, now_ms=10 * MINUTE_MS) == 0
     append_spans(cfg.root, [session_span], received_ms=2)

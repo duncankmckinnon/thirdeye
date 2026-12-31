@@ -62,7 +62,7 @@ def _echo_agent_setup(port: int) -> None:
     click.echo("  OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf")
 
 
-@click.group(name="receiver", help="Receive OpenTelemetry traces from SDK agents as sessions.")
+@click.group(name="receiver", help="Receive OpenTelemetry traces from any agent as sessions.")
 def receiver_group() -> None:
     pass
 

@@ -44,7 +44,7 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 | **Copilot** | CLI · IDE | `thirdeye add --copilot` | Hooks + transcripts + database |
 | **OpenCode** | CLI · IDE · App | `thirdeye add --opencode` | Plugin + database |
 | **Pi** | CLI | `thirdeye add --pi` | Extension + session files |
-| **SDK agents** | Any | `thirdeye receiver start` | OTLP traces |
+| **OpenTelemetry** | Any | `thirdeye receiver start` | OTLP traces |
 
 **Cloud Agents** run on remote VMs, so they are captured differently: by a background watcher on your machine, by hooks inside the VM, or by both together. See [Always-On Cloud Agents](#always-on-cloud-agents).
 
@@ -56,7 +56,7 @@ Coding agents move fast across terminals, desktop apps, and ephemeral cloud VMs 
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 flowchart LR
     LOCAL["<b>Local Agents</b><br/>Claude · Codex · Grok<br/>Cursor · Antigravity<br/>Copilot · OpenCode · Pi"] --> STORE["<b>~/.thirdeye</b><br/>Append-Only<br/>Local Store"]
-    SDK["<b>SDK Agents</b><br/>OpenTelemetry"] --> STORE
+    SDK["<b>Any Agent</b><br/>OpenTelemetry"] --> STORE
     CLOUD["<b>Cloud Agents</b><br/>In-VM Hooks<br/>or Auto Watcher"] --> STORE
     STORE -. "completed<br/>turns" .-> WORKER{{"<b>Export Worker</b><br/>Routes by Agent"}}
     WORKER -. "all agents" .-> LF["<b>Pydantic Logfire</b><br/>Traces · Tool Trees · Cost"]

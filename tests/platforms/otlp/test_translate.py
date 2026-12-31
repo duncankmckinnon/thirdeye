@@ -17,7 +17,7 @@ from thirdeye.platforms.otlp.translate import drafts_from_trace, platform_name, 
 from thirdeye.platforms.snapshot_store import store_session
 from thirdeye.reader import SessionReader
 
-from .conftest import TRACE, antigravity_trace, genai_trace, make_span, text_message
+from .conftest import TRACE, genai_trace, make_span, text_message, wrapped_agent_trace
 
 
 def _agent(span: str, parent: str | None = None, **kwargs: Any) -> ReceivedSpan:
@@ -199,8 +199,8 @@ def test_nothing_until_the_turn_span_arrives():
     assert drafts_from_trace([]) == [] and drafts_from_trace([], abandoned=True) == []
 
 
-def test_antigravity_shape_uses_agent_span_as_the_call():
-    [d] = drafts_from_trace(antigravity_trace())
+def test_wrapped_shape_uses_agent_span_as_the_call():
+    [d] = drafts_from_trace(wrapped_agent_trace())
     [turn] = d.session.turns
     [call] = turn.calls
     assert call.id == f"agent:{turn.id}" and call.text == "one was missing"
@@ -209,7 +209,7 @@ def test_antigravity_shape_uses_agent_span_as_the_call():
     assert call.tools[0].status == "completed"
     assert call.tools[1].status == "error" and call.tools[1].error == "no such file"
     assert call.is_final and turn.extras == []
-    assert d.session.id == antigravity_trace()[0].trace_id
+    assert d.session.id == wrapped_agent_trace()[0].trace_id
     assert d.conversation_id is None
 
 
@@ -472,7 +472,7 @@ def test_lone_model_call_is_a_turn():
 
 def test_two_turns_in_one_trace():
     spans = [
-        make_span("antigravity.session", span="1" * 16, start_ms=1_000, end_ms=9_000),
+        make_span("agent.session", span="1" * 16, start_ms=1_000, end_ms=9_000),
         _agent("3", "1", at=(5_000, 8_000)),
         _agent("2", "1", at=(1_100, 4_000)),
         _chat("4", "3", at=(5_100, 6_000)),
@@ -566,8 +566,8 @@ def test_abandoned_leftovers_come_beside_the_finished_turn():
     assert holder.id == f"agent:abandoned:{TRACE}" and len(holder.tools) == 1
 
 
-def test_finished_antigravity_trace_is_never_abandoned():
-    spans = antigravity_trace()
+def test_finished_wrapped_agent_trace_is_never_abandoned():
+    spans = wrapped_agent_trace()
     assert drafts_from_trace(spans, abandoned=True) == drafts_from_trace(spans)
 
 
@@ -628,9 +628,9 @@ def test_agent_with_a_remote_parent_is_a_turn_once_abandoned(error, status):
     assert [c.agent for c in turn.calls] == ["inner"]
 
 
-def test_antigravity_turn_waits_for_its_session_span():
-    assert drafts_from_trace(antigravity_trace()[1:]) == []
-    [d] = drafts_from_trace(antigravity_trace()[1:], abandoned=True)
+def test_wrapped_turn_waits_for_its_session_span():
+    assert drafts_from_trace(wrapped_agent_trace()[1:]) == []
+    [d] = drafts_from_trace(wrapped_agent_trace()[1:], abandoned=True)
     assert [t.status for t in d.session.turns] == ["completed"]
 
 

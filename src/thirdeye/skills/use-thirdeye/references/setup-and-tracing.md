@@ -215,9 +215,10 @@ thirdeye cloud status              # Cloud hooks, credentials, watchers & sync s
 
 `<sid>` accepts any unique prefix — usually 4-8 characters is enough.
 
-## SDK agents (OpenTelemetry)
+## Any agent (OpenTelemetry)
 
-Agents built with an SDK that emits OpenTelemetry GenAI spans need no hooks.
+Any agent that emits OpenTelemetry GenAI spans needs no hooks, whatever
+provider or framework it uses.
 Start the local receiver and set
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` and
 `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` where the agent runs.

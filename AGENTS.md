@@ -36,7 +36,7 @@ uv run ruff check .
   do not leak platform-specific parsing into core modules. Adapters for
   harnesses that keep whole sessions on disk (OpenCode, Pi) read them into
   `platforms/snapshot.py` and share `snapshot_store.py` for storing them.
-  `otlp/` is the local OTLP/HTTP receiver: it turns traces sent by SDK agents
+  `otlp/` is the local OTLP/HTTP receiver: it turns traces sent by any agent
   into sessions through the same shared shape and store.
 - `src/thirdeye/tracing/model.py` is the generic, JSON-serializable turn
   envelope. Platform adapters build it; core export consumes it.

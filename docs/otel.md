@@ -99,12 +99,12 @@ span per turn, a `chat` span per model call, and a `tool:` span per tool call,
 using the OpenTelemetry GenAI attribute names. Cost is in `operation.cost`. How
 much a backend makes of those attributes varies.
 
-## Receiving traces from SDK agents
+## Receiving OpenTelemetry traces
 
-thirdeye can also receive traces. An agent built with an SDK that emits
-OpenTelemetry [GenAI spans](https://opentelemetry.io/docs/specs/semconv/gen-ai/)
-becomes an ordinary session with whatever its spans carry: prompts, model calls,
-tool calls, token usage and replies.
+thirdeye can also receive traces. Any agent that emits OpenTelemetry
+[GenAI spans](https://opentelemetry.io/docs/specs/semconv/gen-ai/), on any
+provider or framework, becomes an ordinary session with whatever its spans
+carry: prompts, model calls, tool calls, token usage and replies.
 
 Start the receiver:
 
@@ -124,52 +124,22 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 ```
 
-### Antigravity SDK
+### What thirdeye reads
 
-The [Antigravity SDK](https://antigravity.google/docs/sdk/observability/) traces
-through its `otel` extra. Its spans record turns, tool calls by name and errors.
-They do not carry prompts, replies, tool arguments or results, model names or
-token usage.
+Any OpenTelemetry SDK, framework or agent that exports OTLP over HTTP can send
+here. thirdeye reads the GenAI attributes the spans carry and leaves out what
+they do not:
 
-Install it with the OTLP/HTTP exporter:
+| Span (`gen_ai.operation.name`) | Becomes |
+| --- | --- |
+| `invoke_agent` | A turn |
+| `chat`, `text_completion`, `generate_content` | A model call |
+| `execute_tool` | A tool call |
 
-```bash
-pip install "google-antigravity[otel]" opentelemetry-exporter-otlp-proto-http
-```
-
-Name the service, which names the platform its sessions are filed under:
-
-```bash
-export OTEL_SERVICE_NAME=release-bot
-```
-
-```python
-import asyncio
-
-from opentelemetry import trace
-from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor
-
-from google.antigravity import Agent, LocalAgentConfig  # your agent
-from google.antigravity.utils import otel
-
-# Tracing: the exporter reads OTEL_EXPORTER_OTLP_ENDPOINT.
-provider = TracerProvider()
-provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
-trace.set_tracer_provider(provider)
-
-
-async def main():
-    # Your agent's config, plus the tracing hooks.
-    config = LocalAgentConfig(hooks=otel.get_otel_hooks(agent_name="ReleaseBot"))
-    async with Agent(config) as agent:
-        ...  # your agent code
-
-
-asyncio.run(main())
-provider.shutdown()  # send the remaining spans
-```
+Prompts and replies come from `gen_ai.input.messages` and
+`gen_ai.output.messages`, token usage from `gen_ai.usage.*`, and the model from
+`gen_ai.response.model` or `gen_ai.request.model`. Other spans in the trace are
+kept as events on the turn.
 
 ### Where sessions appear
 
@@ -188,8 +158,7 @@ otherwise the trace id. A conversation id that cannot be used as a folder name i
 replaced by a short hash.
 
 A turn appears when it ends: when its `invoke_agent` span arrives with every
-span above it. An agent that runs inside a longer span, such as the Antigravity
-SDK's session span, appears when that span ends, or once the trace has been quiet
+span above it. An agent that runs inside a longer span appears when that span ends, or once the trace has been quiet
 for an hour. Later turns in the same trace appear the same way. A trace with no
 agent span appears as one turn after a minute of quiet.
 
@@ -211,7 +180,7 @@ The receiver accepts traces from this machine only.
 Short outages are retried for a few seconds. After that the turn is dropped from
 the export, never from the local store.
 
-For traces sent to the [receiver](#receiving-traces-from-sdk-agents):
+For traces sent to the [receiver](#receiving-opentelemetry-traces):
 
 1. `thirdeye receiver status` shows whether it is running and how many spans it
    has received. Its service log is `~/.thirdeye/logs/receiver.log`.
