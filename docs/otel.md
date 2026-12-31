@@ -189,8 +189,9 @@ replaced by a short hash.
 
 A turn appears when it ends: when its `invoke_agent` span arrives with every
 span above it. An agent that runs inside a longer span, such as the Antigravity
-SDK's session span, appears when that span ends. A trace with no agent span
-appears as one turn after a minute of quiet.
+SDK's session span, appears when that span ends, or once the trace has been quiet
+for an hour. Later turns in the same trace appear the same way. A trace with no
+agent span appears as one turn after a minute of quiet.
 
 Each turn is exported once, when it is first written, to the destinations saved
 in `config.yaml`. An endpoint limited to certain agents needs the platform name
@@ -216,8 +217,9 @@ For traces sent to the [receiver](#receiving-traces-from-sdk-agents):
    has received. Its service log is `~/.thirdeye/logs/receiver.log`.
 2. If port 4318 is taken, often by a local OpenTelemetry collector, start it
    with `--port` and point the agent at that port.
-3. A turn inside a wrapping span that never ends appears after an hour of quiet.
-   So does a turn whose agent span never arrives, marked `interrupted`.
+3. A turn inside a wrapping span that has not ended appears after an hour of
+   quiet. So does a turn whose agent span never arrives, marked `interrupted`.
+   Spans that arrive after an `interrupted` turn are not added to the session.
 4. Destinations set only in the shell environment are not used by the service.
    `start` and `status` name them; save them with `thirdeye logfire enable` or
    `thirdeye otel enable`.

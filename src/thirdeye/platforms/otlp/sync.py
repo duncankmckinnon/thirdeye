@@ -22,6 +22,7 @@ from thirdeye.platforms.snapshot_store import (
 from thirdeye.usage.errlog import log_capture_error
 
 from . import spanlog
+from .decode import ReceivedSpan
 from .translate import SessionDraft, drafts_from_trace
 
 
@@ -37,11 +38,15 @@ def sync_trace(
     A turn is exported when it is first written, however long ago it ended: it
     may have waited for the spans above it. ``export="all"`` does the same.
 
+    A turn waiting for the spans above it is written anyway once the trace has been
+    quiet for an hour, and the trace goes on. Only an interrupted turn closes it.
+
     A session that cannot be stored does not hold up the trace's others. The first
     error is raised once those are stored and exported.
     """
     now = snapshot.now_ms() if now_ms is None else now_ms
-    # The trace is locked only to read it here and to record the outcome below.
+    # The trace is locked only to read it here, with what to give up on decided from
+    # exactly those spans, and to record the outcome below.
     # A request that delivers spans waits for this lock, and must not wait for
     # sessions to be stored.
     with spanlog.trace_lock(config.root, trace_id):
@@ -49,16 +54,22 @@ def sync_trace(
         if state.closed:
             return 0
         entries, newest_ms = spanlog.log_extent(config.root, trace_id)
+        if entries == state.finished_entries:
+            return 0
+        spans = spanlog.read_spans(config.root, trace_id, entries=state.abandoned_entries)
+        if not spans:
+            return 0
         quiet_ms = now - max(state.last_received_ms, newest_ms)
-        if entries and state.abandoned_entries is None and quiet_ms >= ABANDONED_AFTER_MS:
-            # Saved before anything is stored. If this pass is cut short, the next
-            # must write the same turns, even if the missing turn span has come.
-            state.abandoned_entries = entries
+        quiet_for_an_hour = quiet_ms >= ABANDONED_AFTER_MS
+        # Saved before anything is stored. If this pass is cut short, the next must
+        # write the same turns, even if the missing spans have come.
+        if (
+            quiet_for_an_hour
+            and state.abandoned_entries is None
+            and _stop_waiting(state, spans, entries)
+        ):
             spanlog.write_state(config.root, trace_id, state)
         abandoned = state.abandoned_entries is not None
-        spans = spanlog.read_spans(config.root, trace_id, entries=state.abandoned_entries)
-    if not spans:
-        return 0
 
     already_written = set(state.written_turn_ids)
     added = 0
@@ -66,7 +77,10 @@ def sync_trace(
     first_written: list[tuple[SessionDraft, snapshot.Turn]] = []
     failure: Exception | None = None
     for draft in drafts_from_trace(
-        spans, abandoned=abandoned, settled=quiet_ms >= _SETTLED_AFTER_MS
+        spans,
+        abandoned=abandoned,
+        settled=quiet_ms >= _SETTLED_AFTER_MS,
+        released=state.released_turn_ids,
     ):
         try:
             count, ended = _store(config, draft)
@@ -78,9 +92,19 @@ def sync_trace(
         first_written.extend((draft, turn) for turn in ended if turn.id not in already_written)
 
     close = abandoned and failure is None
-    if added or close or not already_written.issuperset(stored_ids):
+    # No later point in time will make these same spans yield more.
+    finished = entries if quiet_for_an_hour and failure is None else None
+    if added or close or finished or not already_written.issuperset(stored_ids):
         try:
-            _record(config, trace_id, stored_ids, added=added, now=now, close=close)
+            _record(
+                config,
+                trace_id,
+                stored_ids,
+                added=added,
+                now=now,
+                close=close,
+                finished_entries=finished,
+            )
         except Exception as exc:
             failure = failure or exc
     # The store reports a turn as ended only once, so it is exported now or never.
@@ -117,6 +141,28 @@ def sync_due(config: Config, *, now_ms: int | None = None, export: ExportMode = 
     return added
 
 
+def _stop_waiting(state: spanlog.TraceState, spans: list[ReceivedSpan], entries: int) -> bool:
+    """Decide what becomes of the spans still waiting. Returns whether ``state`` changed.
+
+    Spans without a turn span will be an interrupted turn, so the trace is given up
+    on. Otherwise the waiting turns are released, and the trace can continue.
+    """
+    released = state.released_turn_ids
+    complete = _turns(drafts_from_trace(spans, released=released))
+    turns = _turns(drafts_from_trace(spans, abandoned=True, released=released))
+    if any(turn.status == "interrupted" for turn in turns):
+        state.abandoned_entries = entries
+        return True
+    complete_ids = {turn.id for turn in complete}
+    waiting = [turn.id for turn in turns if turn.id not in complete_ids]
+    released.extend(waiting)
+    return bool(waiting)
+
+
+def _turns(drafts: list[SessionDraft]) -> list[snapshot.Turn]:
+    return [turn for draft in drafts for turn in draft.session.turns]
+
+
 def _store(config: Config, draft: SessionDraft) -> tuple[int, list[snapshot.Turn]]:
     extra: dict[str, Any] = {"service_name": draft.service_name, "trace_ids": [draft.trace_id]}
     if draft.conversation_id and draft.conversation_id != draft.session.id:
@@ -127,7 +173,14 @@ def _store(config: Config, draft: SessionDraft) -> tuple[int, list[snapshot.Turn
 
 
 def _record(
-    config: Config, trace_id: str, turn_ids: list[str], *, added: int, now: int, close: bool
+    config: Config,
+    trace_id: str,
+    turn_ids: list[str],
+    *,
+    added: int,
+    now: int,
+    close: bool,
+    finished_entries: int | None,
 ) -> None:
     """Note what was written, keeping what an append has changed in the meantime."""
     with spanlog.trace_lock(config.root, trace_id):
@@ -138,6 +191,8 @@ def _record(
         if added or new_ids:
             state.last_written_ms = now
         state.closed = state.closed or close
+        if finished_entries is not None:
+            state.finished_entries = finished_entries
         spanlog.write_state(config.root, trace_id, state)
 
 

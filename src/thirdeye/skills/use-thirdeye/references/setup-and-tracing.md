@@ -230,10 +230,10 @@ thirdeye receiver stop
 
 Sessions appear under a platform named after the agent's `service.name` (with
 `-otlp` added if it matches a built-in agent; `otlp` if unset). A turn appears
-when it ends, or for an agent running inside a longer span, when that span ends.
-It is exported to the destinations saved in `config.yaml`. An agent that is also
-hook-captured is counted twice. The receiver accepts traces from this machine
-only.
+when it ends, or for an agent running inside a longer span, when that span ends
+or the trace has been quiet for an hour. It is exported to the destinations saved
+in `config.yaml`. An agent that is also hook-captured is counted twice. The
+receiver accepts traces from this machine only.
 
 ## Exporting to an OpenTelemetry backend
 

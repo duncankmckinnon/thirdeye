@@ -140,13 +140,21 @@ def test_spans_are_split_by_trace(tmp_path):
 def _three_traces(tmp_path):
     for trace, written in (("a" * 32, 0), ("b" * 32, None), ("c" * 32, LOG_RETENTION_MS)):
         append_spans(tmp_path, [make_span("x", trace=trace, span="1" * 16)], received_ms=1)
-        write_state(tmp_path, trace, TraceState(last_received_ms=1, last_written_ms=written))
+        write_state(tmp_path, trace, TraceState(last_received_ms=0, last_written_ms=written))
 
 
 def test_sweep_removes_only_old_written_traces(tmp_path):
     _three_traces(tmp_path)
     assert sweep(tmp_path, now_ms=LOG_RETENTION_MS + 1) == 1
     assert sorted(trace_ids(tmp_path)) == ["b" * 32, "c" * 32]
+
+
+@pytest.mark.parametrize(("closed", "removed"), [(False, 0), (True, 1)])
+def test_sweep_keeps_an_open_trace_that_received_spans_since(tmp_path, closed, removed):
+    append_spans(tmp_path, [make_span("x", span="1" * 16)], received_ms=1)
+    state = TraceState(last_received_ms=5, last_written_ms=0, closed=closed)
+    write_state(tmp_path, "a" * 32, state)
+    assert sweep(tmp_path, now_ms=LOG_RETENTION_MS + 1) == removed
 
 
 def test_sweep_finishes_a_removal_left_half_done(tmp_path):

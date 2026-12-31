@@ -60,6 +60,7 @@ def _agent_span(
     *,
     trace: str = TRACE,
     span: str = TURN_ID,
+    parent: str | None = None,
     end_ms: int = 9_000,
     service: str = AGENT,
     conversation: str = "conv-1",
@@ -68,6 +69,7 @@ def _agent_span(
         "invoke_agent helper",
         trace=trace,
         span=span,
+        parent=parent,
         start_ms=end_ms - 1_000,
         end_ms=end_ms,
         resource={"service.name": service},
@@ -200,21 +202,188 @@ def test_closed_trace_stays_closed_when_its_state_cannot_be_read_once(
     assert not session_dir(cfg.root, AGENT, "conv-1").exists()
 
 
-def test_written_trace_is_closed_once_quiet_for_an_hour(
+def _forbid_reading_spans(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_: object, **__: object) -> None:
+        raise AssertionError("the spans were read again")
+
+    monkeypatch.setattr("thirdeye.platforms.otlp.spanlog.read_spans", fail)
+
+
+def test_written_trace_is_not_read_again_once_quiet_for_an_hour(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = _config(tmp_path)
     append_spans(cfg.root, genai_trace(), received_ms=0)
     assert sync_due(cfg, now_ms=10) > 0
+    before = _events(cfg, AGENT, "conv-1")
     assert sync_due(cfg, now_ms=ABANDONED_AFTER_MS) == 0
+    assert _events(cfg, AGENT, "conv-1") == before
     state = read_state(cfg.root, TRACE)
-    assert (state.closed, state.written_turn_ids, state.last_written_ms) == (True, [TURN_ID], 10)
+    assert (state.closed, state.written_turn_ids, state.last_written_ms) == (False, [TURN_ID], 10)
 
-    def fail(*_: object) -> None:
-        raise AssertionError("a closed trace was read again")
+    with monkeypatch.context() as patch:
+        _forbid_reading_spans(patch)
+        assert sync_trace(cfg, TRACE, now_ms=ABANDONED_AFTER_MS + 1) == 0
+        assert sync_trace(cfg, TRACE, now_ms=5 * ABANDONED_AFTER_MS) == 0
 
-    monkeypatch.setattr("thirdeye.platforms.otlp.spanlog.read_spans", fail)
-    assert sync_trace(cfg, TRACE, now_ms=ABANDONED_AFTER_MS + 1) == 0
+    late = make_span("GET /late", trace=TRACE, span="8" * 16, parent=TURN_ID)
+    append_spans(cfg.root, [late], received_ms=6 * ABANDONED_AFTER_MS)
+    assert sync_trace(cfg, TRACE, now_ms=6 * ABANDONED_AFTER_MS + 1) == 1
+
+
+WRAPPER_ID = "e" * 16
+SECOND_ID = "6" * 16
+
+
+def _wrapper(**attrs: str) -> ReceivedSpan:
+    return make_span(
+        "session", trace=TRACE, span=WRAPPER_ID, start_ms=500, end_ms=30_000, attrs=attrs
+    )
+
+
+def _wrapped_turn(span: str, *, end_ms: int) -> list[ReceivedSpan]:
+    """A turn with one model call, inside a span that ends much later."""
+    turn = _agent_span(span=span, end_ms=end_ms, parent=WRAPPER_ID)
+    call = make_span(
+        "chat model-x",
+        trace=TRACE,
+        span=span[:8] + "c" * 8,
+        parent=span,
+        start_ms=end_ms - 900,
+        end_ms=end_ms - 100,
+        attrs={
+            "gen_ai.operation.name": "chat",
+            "gen_ai.request.model": "model-x",
+            "gen_ai.usage.input_tokens": 10,
+            "gen_ai.usage.output_tokens": 5,
+        },
+    )
+    return [call, turn]
+
+
+def _turn_ids(exported: list[tuple[Any, ...]]) -> list[str]:
+    return [call[5]["turn_id"] for call in exported]
+
+
+def _ends(config: Config, sid: str) -> list[str]:
+    events = _events(config, AGENT, sid)
+    return [event["data"]["turn_id"] for event in events if event["t"] == "assistant_message"]
+
+
+def test_trace_continues_after_an_hour_of_quiet(
+    tmp_path: Path, exported: list[tuple[Any, ...]]
+) -> None:
+    cfg = _config(tmp_path, logfire=True)
+    append_spans(cfg.root, _wrapped_turn(TURN_ID, end_ms=9_000), received_ms=0)
+    assert sync_due(cfg, now_ms=60 * MINUTE_MS - 1) == 0
+    assert sync_due(cfg, now_ms=61 * MINUTE_MS) == 3
+    state = read_state(cfg.root, TRACE)
+    assert (state.closed, state.abandoned_entries) == (False, None)
+    assert _turn_ids(exported) == [TURN_ID]
+
+    append_spans(
+        cfg.root,
+        [*_wrapped_turn(SECOND_ID, end_ms=20_000), _wrapper()],
+        received_ms=62 * MINUTE_MS,
+    )
+    assert sync_due(cfg, now_ms=62 * MINUTE_MS + 1) == 3
+    assert sync_due(cfg, now_ms=200 * MINUTE_MS) == 0
+    assert _ends(cfg, "conv-1") == [TURN_ID, SECOND_ID]
+    assert _turn_ids(exported) == [TURN_ID, SECOND_ID]
+    assert len(list(iter_calls(session_dir(cfg.root, AGENT, "conv-1")))) == 2
+
+
+def test_each_quiet_hour_writes_the_turns_that_wait(
+    tmp_path: Path, exported: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _config(tmp_path, logfire=True)
+    append_spans(cfg.root, _wrapped_turn(TURN_ID, end_ms=9_000), received_ms=0)
+    sync_due(cfg, now_ms=61 * MINUTE_MS)
+    append_spans(cfg.root, _wrapped_turn(SECOND_ID, end_ms=20_000), received_ms=62 * MINUTE_MS)
+    # The wrapper is still missing, so the second turn waits as the first did.
+    assert sync_due(cfg, now_ms=63 * MINUTE_MS) == 0
+    assert sync_due(cfg, now_ms=122 * MINUTE_MS) == 3
+    assert _turn_ids(exported) == [TURN_ID, SECOND_ID]
+    _forbid_reading_spans(monkeypatch)
+    assert sync_trace(cfg, TRACE, now_ms=123 * MINUTE_MS) == 0
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_released_turn_is_not_repeated_inside_an_agent_that_arrives_later(
+    tmp_path: Path,
+    exported: list[tuple[Any, ...]],
+    monkeypatch: pytest.MonkeyPatch,
+    recorded: bool,
+) -> None:
+    cfg = _config(tmp_path, logfire=True)
+    append_spans(cfg.root, _wrapped_turn(TURN_ID, end_ms=9_000), received_ms=0)
+    if recorded:
+        sync_trace(cfg, TRACE, now_ms=61 * MINUTE_MS)
+    else:
+        _fail_once(monkeypatch, sync, "_record")
+        with pytest.raises(OSError):
+            sync_trace(cfg, TRACE, now_ms=61 * MINUTE_MS)
+    outer = {"gen_ai.operation.name": "invoke_agent", "gen_ai.conversation.id": "outer"}
+    append_spans(cfg.root, [_wrapper(**outer)], received_ms=62 * MINUTE_MS)
+    assert sync_trace(cfg, TRACE, now_ms=62 * MINUTE_MS + 1) > 0
+    assert _turn_ids(exported) == [TURN_ID, WRAPPER_ID]
+    assert _ends(cfg, "conv-1") == [TURN_ID]
+    assert _types(cfg, AGENT, "outer") == ["user_message", "assistant_message"]
+
+
+def test_release_cut_short_is_finished_by_the_next_pass(
+    tmp_path: Path, exported: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _config(tmp_path, logfire=True)
+    append_spans(cfg.root, _wrapped_turn(TURN_ID, end_ms=9_000), received_ms=0)
+    _fail_once(monkeypatch, sync, "store_session")
+    with pytest.raises(OSError):
+        sync_trace(cfg, TRACE, now_ms=61 * MINUTE_MS)
+    append_spans(cfg.root, _wrapped_turn(SECOND_ID, end_ms=20_000), received_ms=62 * MINUTE_MS)
+    assert sync_trace(cfg, TRACE, now_ms=62 * MINUTE_MS + 1) == 3
+    assert _turn_ids(exported) == [TURN_ID]
+
+
+def test_unfinished_turn_after_a_released_one_is_interrupted_and_closes(
+    tmp_path: Path, exported: list[tuple[Any, ...]]
+) -> None:
+    cfg = _config(tmp_path, logfire=True)
+    append_spans(cfg.root, _wrapped_turn(TURN_ID, end_ms=9_000), received_ms=0)
+    sync_due(cfg, now_ms=61 * MINUTE_MS)
+    call, turn = _wrapped_turn(SECOND_ID, end_ms=20_000)
+    append_spans(cfg.root, [call], received_ms=62 * MINUTE_MS)
+    assert sync_due(cfg, now_ms=122 * MINUTE_MS) > 0
+    assert read_state(cfg.root, TRACE).closed
+    append_spans(cfg.root, [turn, _wrapper()], received_ms=123 * MINUTE_MS)
+    assert sync_due(cfg, now_ms=124 * MINUTE_MS) == 0
+    assert _turn_ids(exported) == [TURN_ID, f"abandoned:{TRACE}"]
+
+
+def test_job_written_without_a_missing_agent_keeps_its_spans(
+    tmp_path: Path, exported: list[tuple[Any, ...]]
+) -> None:
+    cfg = _config(tmp_path, logfire=True)
+    call, turn = _wrapped_turn(TURN_ID, end_ms=9_000)
+    append_spans(cfg.root, [call, _wrapper()], received_ms=0)
+    assert sync_due(cfg, now_ms=61 * MINUTE_MS) > 0
+    append_spans(cfg.root, [turn], received_ms=62 * MINUTE_MS)
+    sync_due(cfg, now_ms=62 * MINUTE_MS + 1)
+    # The model call is not stored a second time under the agent's conversation.
+    assert not session_dir(cfg.root, AGENT, "conv-1").exists()
+    assert len(list(iter_calls(session_dir(cfg.root, AGENT, TRACE)))) == 1
+    assert _turn_ids(exported) == [WRAPPER_ID]
+
+
+def test_waiting_turn_outlives_the_log_retention(tmp_path: Path) -> None:
+    cfg, week = _config(tmp_path), LOG_RETENTION_MS
+    append_spans(cfg.root, _wrapped_turn(TURN_ID, end_ms=9_000), received_ms=0)
+    written = 61 * MINUTE_MS
+    sync_due(cfg, now_ms=written)
+    second = _wrapped_turn(SECOND_ID, end_ms=20_000)
+    append_spans(cfg.root, second, received_ms=written + week - MINUTE_MS)
+    assert sync_due(cfg, now_ms=written + week + MINUTE_MS) == 0
+    assert sync_due(cfg, now_ms=written + week + 61 * MINUTE_MS) == 3
+    assert _ends(cfg, "conv-1") == [TURN_ID, SECOND_ID]
 
 
 def test_second_trace_joins_the_session(tmp_path: Path) -> None:
@@ -392,12 +561,12 @@ def test_interrupted_close_does_not_store_the_turn_twice(
     assert (state.closed, state.last_written_ms) == (True, ABANDONED_AFTER_MS + 1)
 
 
-@pytest.mark.parametrize("abandoned", [False, True])
+@pytest.mark.parametrize("now", [10, ABANDONED_AFTER_MS])
 def test_failed_session_does_not_lose_the_others(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     exported: list[tuple[Any, ...]],
-    abandoned: bool,
+    now: int,
 ) -> None:
     cfg = _config(tmp_path, logfire=True)
     second = _agent_span(span="6" * 16, end_ms=20_000, conversation="conv-2")
@@ -410,7 +579,6 @@ def test_failed_session_does_not_lose_the_others(
         return store(config, platform, session, **kwargs)
 
     monkeypatch.setattr(sync, "store_session", fail_second_once)
-    now = ABANDONED_AFTER_MS if abandoned else 10
     with pytest.raises(OSError, match="disk trouble"):
         sync_trace(cfg, TRACE, now_ms=now)
     assert [call[2] for call in exported] == ["conv-1"]
@@ -420,7 +588,7 @@ def test_failed_session_does_not_lose_the_others(
     assert sync_trace(cfg, TRACE, now_ms=now + 1) > 0
     assert [call[2] for call in exported] == ["conv-1", "conv-2"]
     state = read_state(cfg.root, TRACE)
-    assert (state.written_turn_ids, state.closed) == ([TURN_ID, "6" * 16], abandoned)
+    assert (state.written_turn_ids, state.closed) == ([TURN_ID, "6" * 16], False)
 
 
 def test_unrecorded_turn_is_still_exported_once(

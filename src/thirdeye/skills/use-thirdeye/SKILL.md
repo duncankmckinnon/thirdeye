@@ -81,9 +81,9 @@ SDK agents that send OpenTelemetry traces need no hooks: run
 `http/protobuf`). Their sessions appear under their `service.name`, with `-otlp`
 added if it matches a built-in agent, or under `otlp` if it is unset. A turn
 appears when it ends, or for an agent running inside a longer span, when that span
-ends. It is exported to the destinations saved in `config.yaml`. An agent that is
-also hook-captured is counted twice. The receiver accepts traces from this machine
-only.
+ends or the trace has been quiet for an hour. It is exported to the destinations
+saved in `config.yaml`. An agent that is also hook-captured is counted twice. The
+receiver accepts traces from this machine only.
 
 ## Searching and retrieving session data
 

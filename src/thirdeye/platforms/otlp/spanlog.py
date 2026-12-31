@@ -38,10 +38,16 @@ class TraceState:
     last_received_ms: int = 0
     written_turn_ids: list[str] = field(default_factory=list)
     last_written_ms: int | None = None
-    closed: bool = False  # abandoned and written; later spans yield no events
-    # Set when the trace is given up on, before its turns are stored: how many log
-    # entries it had. Only those are ever translated from then on.
+    closed: bool = False  # interrupted turn written; later spans yield no events
+    # Set when the trace is given up on, before its interrupted turn is stored: how
+    # many log entries it had. Only those are ever translated from then on.
     abandoned_entries: int | None = None
+    # Turns that stopped waiting for the spans above them, noted before they are
+    # stored. They stay turns whatever arrives later.
+    released_turn_ids: list[str] = field(default_factory=list)
+    # How many log entries there were when everything a quiet trace can yield had
+    # been stored. Until there are more, there is nothing to do.
+    finished_entries: int | None = None
 
 
 def append_spans(root: Path, spans: Iterable[ReceivedSpan], *, received_ms: int) -> set[str]:
@@ -141,6 +147,7 @@ def trace_ids(root: Path) -> list[str]:
 def sweep(root: Path, *, now_ms: int) -> int:
     """Delete traces last written over ``LOG_RETENTION_MS`` ago; return how many.
 
+    While a trace is open, spans received since count too: they may still be written.
     A trace that cannot be removed now (Windows keeps open files) is left for
     the next sweep.
     """
@@ -154,8 +161,11 @@ def sweep(root: Path, *, now_ms: int) -> int:
 def _sweep_trace(root: Path, trace_id: str, now_ms: int) -> bool:
     directory = _trace_dir(root, trace_id)
     with trace_lock(root, trace_id):
-        written = read_state(root, trace_id).last_written_ms
-        expired = written is not None and now_ms - written > LOG_RETENTION_MS
+        state = read_state(root, trace_id)
+        last_ms = state.last_written_ms
+        if last_ms is not None and not state.closed:
+            last_ms = max(last_ms, state.last_received_ms)
+        expired = last_ms is not None and now_ms - last_ms > LOG_RETENTION_MS
         emptied = not any((directory / name).exists() for name in (_LOG_NAME, _STATE_NAME))
         if not expired and not emptied:
             return False
@@ -185,6 +195,9 @@ def _is_valid(state: TraceState) -> bool:
         and isinstance(state.last_written_ms, int | None)
         and isinstance(state.abandoned_entries, int | None)
         and isinstance(state.closed, bool)
+        and isinstance(state.released_turn_ids, list)
+        and all(isinstance(turn_id, str) for turn_id in state.released_turn_ids)
+        and isinstance(state.finished_entries, int | None)
     )
 
 

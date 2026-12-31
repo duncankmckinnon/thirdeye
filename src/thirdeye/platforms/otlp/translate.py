@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -77,7 +77,11 @@ def safe_session_id(conversation_id: str | None, trace_id: str) -> str:
 
 
 def drafts_from_trace(
-    spans: list[ReceivedSpan], *, abandoned: bool = False, settled: bool = True
+    spans: list[ReceivedSpan],
+    *,
+    abandoned: bool = False,
+    settled: bool = True,
+    released: Collection[str] = (),
 ) -> list[SessionDraft]:
     """The trace's complete turns, grouped into the sessions they belong to.
 
@@ -89,10 +93,13 @@ def drafts_from_trace(
     ``settled`` says the trace has been quiet for a while. Only a trace without an
     agent span needs it: its root span can end, and arrive, before an agent it
     started, and would then be taken for the turn.
+
+    ``released`` names the turns of an earlier abandoned pass. Each stays a turn of
+    its own, even beneath an agent span that has arrived since.
     """
     if not spans:
         return []
-    trace = _Trace(spans, abandoned=abandoned, settled=settled)
+    trace = _Trace(spans, abandoned=abandoned, settled=settled, released=released)
     drafts: dict[tuple[str, str], SessionDraft] = {}
     for turn_span, members in trace.turns():
         turn = _finished_turn(trace, turn_span, members)
@@ -108,7 +115,14 @@ def drafts_from_trace(
 class _Trace:
     """The arrived spans of one trace, oldest first, and how they nest."""
 
-    def __init__(self, spans: list[ReceivedSpan], *, abandoned: bool, settled: bool) -> None:
+    def __init__(
+        self,
+        spans: list[ReceivedSpan],
+        *,
+        abandoned: bool,
+        settled: bool,
+        released: Collection[str],
+    ) -> None:
         self.spans = sorted(
             {span.span_id: span for span in spans}.values(),
             key=lambda span: (span.start_ms, span.span_id),
@@ -119,7 +133,7 @@ class _Trace:
         for span in self.spans:
             if _kind(span) in (_AGENT, _MODEL) and _usage(span):
                 self._usage_beneath.update(above.span_id for above in self._ancestors(span))
-        self._turns = self._find_turns(abandoned, settled)
+        self._turns = self._find_turns(abandoned, settled, released)
 
     def turns(self) -> list[tuple[ReceivedSpan, list[ReceivedSpan]]]:
         """Each turn span with every span in its turn, itself included."""
@@ -146,8 +160,12 @@ class _Trace:
         return next((above for above in self._ancestors(span) if _kind(above) == _AGENT), None)
 
     def _find_turns(
-        self, abandoned: bool, settled: bool
+        self, abandoned: bool, settled: bool, released: Collection[str]
     ) -> list[tuple[ReceivedSpan, list[ReceivedSpan]]]:
+        for span in self.spans:
+            # Released while no agent had arrived, so it holds the whole trace.
+            if span.span_id in released and _kind(span) != _AGENT:
+                return [(span, self.spans)]
         if not any(_kind(span) == _AGENT for span in self.spans):
             if not abandoned and not (settled and all(map(self._reaches_root, self.spans))):
                 return []
@@ -157,13 +175,17 @@ class _Trace:
         for span in self.spans:
             agents = [s for s in (span, *self._ancestors(span)) if _kind(s) == _AGENT]
             if agents:
-                members.setdefault(agents[-1].span_id, []).append(span)
+                owner = next((s for s in agents if s.span_id in released), agents[-1])
+                members.setdefault(owner.span_id, []).append(span)
         return [
             (span, members[span.span_id])
             for span in self.spans
-            if _kind(span) == _AGENT
-            and self.enclosing_agent(span) is None
-            and (abandoned or self._reaches_root(span))
+            if span.span_id in released
+            or (
+                _kind(span) == _AGENT
+                and self.enclosing_agent(span) is None
+                and (abandoned or self._reaches_root(span))
+            )
         ]
 
     def _reaches_root(self, span: ReceivedSpan) -> bool:
