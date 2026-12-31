@@ -12,7 +12,6 @@ import queue
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
-from functools import partial
 from pathlib import Path
 
 from starlette.applications import Starlette
@@ -135,7 +134,8 @@ def _count_request(config: Config, *, spans: int, dropped_own: int) -> None:
             stats["spans"] += spans
             stats["dropped_own"] += dropped_own
             stats["requests"] += 1
-            fsops.atomic_write_text(_stats_path(config), json.dumps(stats))
+            # Only shown to the user, so not worth a disk flush on every request.
+            fsops.atomic_write_text(_stats_path(config), json.dumps(stats), fsync=False)
     except OSError as exc:
         log_capture_error(thirdeye_home=config.root, phase="otlp_stats", error=exc)
 
@@ -143,12 +143,13 @@ def _count_request(config: Config, *, spans: int, dropped_own: int) -> None:
 def _work(config: Config, pending: _TraceQueue) -> None:
     """Sync queued traces, and every ``SWEEP_INTERVAL_S`` all that are due.
 
-    The first pass runs at once, for what was logged before a restart.
+    The first pass runs at once, for what was logged before a restart. Each pass
+    loads the config again, so export turned on meanwhile applies without a restart.
     """
     next_sweep = time.monotonic()
     while True:
         if time.monotonic() >= next_sweep:
-            _attempt(config, partial(sync_due, config), phase="otlp_sweep")
+            _attempt(config, lambda: sync_due(Config.load(config.root)), phase="otlp_sweep")
             next_sweep = time.monotonic() + SWEEP_INTERVAL_S
         try:
             trace_id = pending.get(timeout=max(0.0, next_sweep - time.monotonic()))
@@ -157,7 +158,10 @@ def _work(config: Config, pending: _TraceQueue) -> None:
         if trace_id is None:
             return
         _attempt(
-            config, partial(sync_trace, config, trace_id), phase="otlp_sync", trace_id=trace_id
+            config,
+            lambda trace_id=trace_id: sync_trace(Config.load(config.root), trace_id),
+            phase="otlp_sync",
+            trace_id=trace_id,
         )
 
 

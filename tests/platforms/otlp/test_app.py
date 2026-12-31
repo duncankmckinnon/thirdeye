@@ -9,11 +9,11 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from thirdeye.config import Config
+from thirdeye.config import Config, LogfireSettings
 from thirdeye.paths import events_path, session_dir, usage_log_path
 from thirdeye.platforms.otlp import app as receiver
 from thirdeye.platforms.otlp.app import create_receiver_app, read_stats
-from thirdeye.platforms.otlp.spanlog import append_spans, read_spans
+from thirdeye.platforms.otlp.spanlog import append_spans, read_spans, read_state
 
 from .conftest import TRACE, genai_trace, make_span, otlp_body
 
@@ -228,6 +228,32 @@ def test_worker_picks_up_spans_logged_before_it_started(cfg: Config) -> None:
     append_spans(cfg.root, genai_trace(), received_ms=time.time_ns() // 1_000_000)
     with TestClient(create_receiver_app(cfg, background=True)):
         _wait_for(lambda: _session_written(cfg))
+
+
+@pytest.mark.parametrize("by_sweep", [False, True])
+def test_export_enabled_while_running_applies_to_the_next_turn(
+    cfg: Config, monkeypatch: pytest.MonkeyPatch, by_sweep: bool
+) -> None:
+    exported: list[str] = []
+    monkeypatch.setattr(
+        "thirdeye.otel_export.export_turn", lambda *args, **_: exported.append(args[5]["turn_id"])
+    )
+    if by_sweep:
+        monkeypatch.setattr(receiver, "SWEEP_INTERVAL_S", 0.01)
+        monkeypatch.setattr(receiver, "sync_trace", lambda *a, **k: 0)
+    else:
+        monkeypatch.setattr(receiver, "sync_due", lambda *a, **k: 0)
+    attrs = {"gen_ai.operation.name": "invoke_agent", "gen_ai.conversation.id": "conv-2"}
+    second = make_span("invoke_agent", trace="b" * 32, span="6" * 16, attrs=attrs)
+
+    with TestClient(create_receiver_app(cfg, background=True)) as client:
+        client.post("/v1/traces", content=otlp_body(genai_trace()), headers=PROTO)
+        _wait_for(lambda: bool(read_state(cfg.root, TRACE).written_turn_ids))
+        cfg.write_logfire_settings(LogfireSettings(enabled=True, token="test"))
+        client.post("/v1/traces", content=otlp_body([second]), headers=PROTO)
+        _wait_for(lambda: bool(read_state(cfg.root, "b" * 32).written_turn_ids))
+    # The worker has stopped, so whatever it exports is here.
+    assert exported == ["6" * 16]
 
 
 def test_worker_sweeps_repeatedly(cfg: Config, monkeypatch: pytest.MonkeyPatch) -> None:
