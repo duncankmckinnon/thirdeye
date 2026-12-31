@@ -42,6 +42,9 @@
 .evt-tool_result        { border-left-color: #a78bfa; }
 .evt-system             { border-left-color: #94d8d8; }
 .evt-error              { border-left-color: #ff8a8a; }
+/* other work inside a turn (HTTP requests, queries): muted */
+.evt-span               { border-left-color: var(--border); }
+.evt-span summary       { opacity: 0.65; }
 
 .event-summary {
   display: grid;

@@ -7,7 +7,12 @@
       hx-swap="innerHTML">
       <span class="seq">{{ ev.seq }}</span>
       <span class="type">{{ ev.t }}</span>
-      <span class="hint">{{ ev.data | tojson | truncate(80) }}</span>
+      {% if ev.t == "span" and ev.data.name is defined %}
+        <span class="hint">{{ ev.data.name }} · {{ ev.data.duration_ms }} ms
+          {%- if ev.data.error %} · error: {{ ev.data.error | truncate(80) }}{% endif %}</span>
+      {% else %}
+        <span class="hint">{{ ev.data | tojson | truncate(80) }}</span>
+      {% endif %}
     </summary>
     {% if ev.child %}
       <ol class="children">

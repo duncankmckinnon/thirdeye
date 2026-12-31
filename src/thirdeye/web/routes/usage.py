@@ -9,7 +9,9 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse
 from starlette.routing import Route
 
+from thirdeye.config import Config
 from thirdeye.paths import session_dir
+from thirdeye.platforms.otlp.translate import BUILTIN_PLATFORMS
 from thirdeye.timeparse import parse_when
 from thirdeye.usage.aggregate import aggregate_by_day
 from thirdeye.usage.read import iter_calls
@@ -69,6 +71,14 @@ async def _session_usage(request: Request) -> HTMLResponse:
     )
 
 
+def _platforms(config: Config) -> list[str]:
+    """The built-in platforms and any other with stored sessions, such as a received agent."""
+    present: set[str] = set()
+    if config.traces_dir.is_dir():
+        present = {path.name for path in config.traces_dir.iterdir() if path.is_dir()}
+    return sorted(BUILTIN_PLATFORMS | present)
+
+
 async def _global_usage(request: Request) -> HTMLResponse:
     config = request.app.state.config
     params = request.query_params
@@ -99,6 +109,7 @@ async def _global_usage(request: Request) -> HTMLResponse:
         "usage/global.html",
         {
             "report": report,
+            "platforms": _platforms(config),
             "filters": {
                 "platform": platform,
                 "since": since_str,
